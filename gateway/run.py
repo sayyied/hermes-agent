@@ -1269,14 +1269,22 @@ class GatewayRunner:
 
         This means memories are already saved by the time the user sends their
         next message, so there's no blocking delay.
+        
+        RATE LIMITED: Processes max 10 sessions per cycle with 0.1s delay between
+        each to prevent blocking the event loop.
         """
         await asyncio.sleep(60)  # initial delay — let the gateway fully start
         _flush_failures: dict[str, int] = {}  # session_id -> consecutive failure count
         _MAX_FLUSH_RETRIES = 3
         while self._running:
+            processed_count = 0
+            max_per_cycle = 10  # Rate limit: max 10 sessions per cycle
             try:
                 self.session_store._ensure_loaded()
                 for key, entry in list(self.session_store._entries.items()):
+                    if processed_count >= max_per_cycle:
+                        logger.debug("Session expiry watcher: rate limit reached (%d sessions)", max_per_cycle)
+                        break
                     if entry.memory_flushed:
                         continue  # already flushed this session (persisted to disk)
                     if not self.session_store._is_session_expired(entry):
@@ -1306,6 +1314,9 @@ class GatewayRunner:
                             entry.session_id,
                         )
                         _flush_failures.pop(entry.session_id, None)
+                        processed_count += 1
+                        # Yield control to prevent blocking
+                        await asyncio.sleep(0.1)
                     except Exception as e:
                         failures = _flush_failures.get(entry.session_id, 0) + 1
                         _flush_failures[entry.session_id] = failures

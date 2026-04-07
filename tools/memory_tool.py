@@ -221,6 +221,20 @@ class MemoryStore:
             new_entries = entries + [content]
             new_total = len(ENTRY_DELIMITER.join(new_entries))
 
+            # Check if we need to trigger overflow to Cognee (>95% full)
+            overflow_triggered = False
+            current_pct = self._char_count(target) / limit
+            if current_pct >= 0.95 and len(entries) > 1:
+                # Try to overflow oldest entries to Cognee
+                overflow_result = self._try_overflow_to_cognee(target)
+                if overflow_result:
+                    # Re-check entries after overflow
+                    self._reload_target(target)
+                    entries = self._entries_for(target)
+                    new_entries = entries + [content]
+                    new_total = len(ENTRY_DELIMITER.join(new_entries))
+                    overflow_triggered = True
+
             if new_total > limit:
                 current = self._char_count(target)
                 return {
@@ -232,13 +246,101 @@ class MemoryStore:
                     ),
                     "current_entries": entries,
                     "usage": f"{current:,}/{limit:,}",
+                    "overflow_triggered": overflow_triggered,
                 }
 
             entries.append(content)
             self._set_entries(target, entries)
             self.save_to_disk(target)
 
-        return self._success_response(target, "Entry added.")
+        result = self._success_response(target, "Entry added.")
+        if overflow_triggered:
+            result["overflow_triggered"] = True
+        return result
+
+    def _try_overflow_to_cognee(self, target: str) -> bool:
+        """Try to move oldest entries to Cognee if available. Returns True if successful."""
+        try:
+            import sys
+            sys.path.insert(0, '/home/tcf/.hermes/custom')
+            from cognee_integration.router import HybridMemoryRouter
+            import asyncio
+            
+            router = HybridMemoryRouter()
+            
+            # Initialize the router first
+            init_result = asyncio.run(router.initialize())
+            if not init_result or not router.available:
+                return False
+            
+            entries = self._entries_for(target)
+            if len(entries) <= 1:
+                return False  # Keep at least one entry
+            
+            # Move oldest entry (first one) to Cognee
+            overflow_entries = [entries[0]]
+            remaining = entries[1:]
+            
+            # Store in Cognee
+            import asyncio
+            dataset_name = f"memory_overflow_{target}"
+            
+            async def do_overflow():
+                try:
+                    # Store each entry
+                    all_success = True
+                    for entry in overflow_entries:
+                        result = await router.store(
+                            content=entry,
+                            source=f"overflow_{target}",
+                            metadata={"dataset": dataset_name, "source_file": f"{target.upper()}.md"}
+                        )
+                        if not result.get("success"):
+                            return result
+                    return {"success": True}
+                except Exception as e:
+                    return {"success": False, "error": str(e)}
+            
+            result = asyncio.run(do_overflow())
+            
+            # Check for success - result can have 'success' or 'stored' keys
+            success = result.get("success") or result.get("stored")
+            if success:
+                # Update entries and save
+                self._set_entries(target, remaining)
+                self.save_to_disk(target)
+                
+                # Log the overflow
+                from datetime import datetime
+                from pathlib import Path
+                log_path = Path.home() / ".hermes" / "logs" / "overflow.log"
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(log_path, 'a') as f:
+                    f.write(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} | {target.upper()}.md | moved 1 entries ({len(overflow_entries[0])} chars) to {dataset_name}\n")
+                
+                return True
+            else:
+                # Log failure
+                from datetime import datetime
+                from pathlib import Path
+                failure_path = Path.home() / ".hermes" / "logs" / "overflow_failures.log"
+                failure_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(failure_path, 'a') as f:
+                    f.write(f"{datetime.now().isoformat()} | {target.upper()}.md | {result.get('error', 'Unknown error')}\n")
+                return False
+                
+        except Exception as e:
+            # Log failure
+            try:
+                from datetime import datetime
+                from pathlib import Path
+                failure_path = Path.home() / ".hermes" / "logs" / "overflow_failures.log"
+                failure_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(failure_path, 'a') as f:
+                    f.write(f"{datetime.now().isoformat()} | {target.upper()}.md | {str(e)}\n")
+            except:
+                pass
+            return False
 
     def replace(self, target: str, old_text: str, new_content: str) -> Dict[str, Any]:
         """Find entry containing old_text substring, replace it with new_content."""
