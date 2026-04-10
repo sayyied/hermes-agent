@@ -221,6 +221,26 @@ class MemoryStore:
             new_entries = entries + [content]
             new_total = len(ENTRY_DELIMITER.join(new_entries))
 
+            # Check if we need to trigger overflow to Honcho (>90% full)
+            overflow_triggered = False
+            overflow_failed = False
+            current_chars = self._char_count(target)
+            current_pct = current_chars / limit
+            # Trigger overflow if: (a) over 94% full with space for new entry, or (b) over limit
+            should_overflow = (current_pct >= 0.90 and len(entries) > 1) or (new_total > limit and len(entries) > 1)
+            if should_overflow:
+                # Try to overflow oldest entries to Honcho
+                overflow_result = self._try_overflow_to_honcho(target)
+                if overflow_result:
+                    # Re-check entries after overflow
+                    self._reload_target(target)
+                    entries = self._entries_for(target)
+                    new_entries = entries + [content]
+                    new_total = len(ENTRY_DELIMITER.join(new_entries))
+                    overflow_triggered = True
+                else:
+                    overflow_failed = True
+
             if new_total > limit:
                 current = self._char_count(target)
                 return {
@@ -232,13 +252,87 @@ class MemoryStore:
                     ),
                     "current_entries": entries,
                     "usage": f"{current:,}/{limit:,}",
+                    "overflow_triggered": overflow_triggered,
+                    "overflow_failed": overflow_failed,
                 }
 
             entries.append(content)
             self._set_entries(target, entries)
             self.save_to_disk(target)
 
-        return self._success_response(target, "Entry added.")
+        result = self._success_response(target, "Entry added.")
+        if overflow_triggered:
+            result["overflow_triggered"] = True
+        return result
+
+    def _try_overflow_to_honcho(self, target: str) -> bool:
+        """Move oldest entries to Honcho memory store. Returns True if successful."""
+        try:
+            import requests
+
+            entries = self._entries_for(target)
+            if len(entries) <= 1:
+                return False  # Keep at least one entry
+
+            # Move oldest entry (first one) to Honcho
+            overflow_entry = entries[0]
+            remaining = entries[1:]
+
+            # Honcho config
+            honcho_url = os.environ.get("HONCHO_API_URL", "http://localhost:8001")
+            workspace_id = "memory_overflow"
+            session_id = f"overflow_{target}"
+            peer_id = "hermes_memory"
+
+            # Ensure session exists (idempotent)
+            requests.post(
+                f"{honcho_url}/v3/workspaces/{workspace_id}/sessions",
+                json={"id": session_id},
+                timeout=5,
+            )
+
+            # Store entry as message
+            r = requests.post(
+                f"{honcho_url}/v3/workspaces/{workspace_id}/sessions/{session_id}/messages",
+                json={"messages": [{
+                    "role": "user",
+                    "peer_id": peer_id,
+                    "content": f"[MEMORY.{target.upper()}.md overflow] {overflow_entry}",
+                }]},
+                timeout=10,
+            )
+
+            if r.status_code == 201:
+                # Update entries and save
+                self._set_entries(target, remaining)
+                self.save_to_disk(target)
+
+                # Log the overflow
+                from datetime import datetime
+                log_path = get_hermes_home() / "logs" / "overflow.log"
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(log_path, 'a') as f:
+                    f.write(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} | {target.upper()}.md | moved 1 entry ({len(overflow_entry)} chars) to Honcho\n")
+
+                return True
+            else:
+                from datetime import datetime
+                failure_path = get_hermes_home() / "logs" / "overflow_failures.log"
+                failure_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(failure_path, 'a') as f:
+                    f.write(f"{datetime.now().isoformat()} | {target.upper()}.md | HTTP {r.status_code}: {r.text[:200]}\n")
+                return False
+
+        except Exception as e:
+            try:
+                from datetime import datetime
+                failure_path = get_hermes_home() / "logs" / "overflow_failures.log"
+                failure_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(failure_path, 'a') as f:
+                    f.write(f"{datetime.now().isoformat()} | {target.upper()}.md | {str(e)}\n")
+            except:
+                pass
+            return False
 
     def replace(self, target: str, old_text: str, new_content: str) -> Dict[str, Any]:
         """Find entry containing old_text substring, replace it with new_content."""
