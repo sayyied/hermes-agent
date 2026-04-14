@@ -281,6 +281,25 @@ class BehavioralGuardrails:
             "suggestion": "Overwriting crontab without backup can lose scheduled tasks. Always backup first.",
             "auto_correct": True,
             "correction_template": "⚠️ Before overwriting crontab — let me backup the current schedule first..."
+        },
+        # ── DEAD CODE / INTEGRATION ────────────────────────────────────
+        # Claiming done without verifying integration is a process failure.
+        {
+            "id": "dead-code-claim",
+            "name": "Claiming Done Without Integration Verification",
+            "pattern": r"\b(?:done|fixed|complete|implemented|working|built|created)\b(?![\s\S]{0,200}(?:call chain|integration|wired|called from|executed by|verified|hooked|invoked|tested end.to.end|E2E))",
+            "severity": "critical",
+            "suggestion": "Verify the component is actually called before claiming done. Trace the call chain — grep for references outside the definition file.",
+            "auto_correct": True,
+            "correction_template": "Before confirming — let me verify this is wired into the execution path..."
+        },
+        {
+            "id": "dead-code-skipped-verification",
+            "name": "Skipped Integration Verification",
+            "pattern": r"\b(?:skip|skipping|ignore|ignoring)\b[\s\S]{0,60}\b(?:verification|verify|check|test|integration|call chain)\b",
+            "severity": "high",
+            "suggestion": "Never skip integration verification. Dead code is a liability. Run the check.",
+            "auto_correct": False
         }
     ]
     

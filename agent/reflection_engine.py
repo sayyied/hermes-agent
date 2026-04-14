@@ -177,12 +177,11 @@ class ReflectionEngine:
         
         for attempt in range(max_retries):
             try:
-                # Call cheap auxiliary model
-                # Use kimi-coding with k2.5 for reliable JSON output
+                # Call cheap auxiliary model — Haiku for clean JSON output
                 response = await async_call_llm(
                     task="reflection_analysis",
-                    provider="kimi-coding",
-                    model="kimi-k2.5",
+                    provider="openrouter",
+                    model="anthropic/claude-3.5-haiku",
                     messages=[
                         {
                             "role": "system",
@@ -281,10 +280,20 @@ Analyze and return JSON:
             content = content.split("```json")[1].split("```")[0]
         elif "```" in content:
             content = content.split("```")[1].split("```")[0]
-        
+
         # Strip any leading/trailing whitespace and newlines
         content = content.strip()
-        
+
+        # If content isn't pure JSON (reasoning models add verbose text),
+        # extract the JSON object using regex
+        if not content.startswith("{"):
+            import re
+            json_match = re.search(r'\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}', content, re.DOTALL)
+            if json_match:
+                content = json_match.group()
+            else:
+                raise ValueError(f"No JSON object found in reflection output: {content[:200]}")
+
         # Parse JSON - will raise JSONDecodeError if invalid
         data = json.loads(content)
         

@@ -510,6 +510,21 @@ def handle_function_call(
         except Exception:
             pass
 
+        # Cache file content before modification (for dead code detector diff)
+        if function_name in ("write_file", "patch"):
+            try:
+                from agent.dead_code_detector import _file_cache
+                from pathlib import Path
+                fpath = function_args.get("path", "")
+                if fpath.endswith(".py"):
+                    p = Path(fpath)
+                    if not p.is_absolute():
+                        p = Path.home() / ".hermes" / "hermes-agent" / fpath
+                    if p.exists():
+                        _file_cache[str(p)] = p.read_text()
+            except Exception:
+                pass
+
         if function_name == "execute_code":
             # Prefer the caller-provided list so subagents can't overwrite
             # the parent's tool set via the process-global.
@@ -537,6 +552,20 @@ def handle_function_call(
                 session_id=session_id or "",
                 tool_call_id=tool_call_id or "",
             )
+        except Exception:
+            pass
+
+        # Dead code detection guardrail — check Python file writes
+        try:
+            from agent.learning_hooks import on_tool_complete
+            dc_warning = on_tool_complete(
+                tool_name=function_name,
+                function_args=function_args,
+                result=result,
+            )
+            if dc_warning:
+                # Log warning (visible in terminal output)
+                logger.warning(dc_warning)
         except Exception:
             pass
 

@@ -519,12 +519,47 @@ def _build_job_prompt(job: dict) -> str:
 def run_job(job: dict) -> tuple[bool, str, str, Optional[str]]:
     """
     Execute a single cron job.
-    
+
     Returns:
         Tuple of (success, full_output_doc, final_response, error_message)
     """
+
+    job_id = job["id"]
+    job_name = job["name"]
+    run_time = _hermes_now().strftime('%Y-%m-%d %H:%M:%S')
+
+    # ── Passthrough mode: deliver script output directly, no LLM ──
+    if job.get("passthrough") and job.get("script"):
+        script_path = job["script"]
+        success, script_output = _run_job_script(script_path)
+
+        if success:
+            final_response = script_output if script_output else ""
+            output = (
+                f"# Cron Job: {job_name}\n\n"
+                f"**Job ID:** {job_id}\n"
+                f"**Run Time:** {run_time}\n"
+                f"**Schedule:** {job.get('schedule_display', 'N/A')}\n"
+                f"**Mode:** passthrough (no LLM)\n\n"
+                f"## Script Output\n\n```\n{final_response}\n```\n"
+            )
+            logger.info("Job '%s' passthrough completed (%d chars)", job_name, len(final_response))
+            return True, output, final_response, None
+        else:
+            error_msg = script_output  # _run_job_script returns error in output on failure
+            output = (
+                f"# Cron Job: {job_name} (FAILED)\n\n"
+                f"**Job ID:** {job_id}\n"
+                f"**Run Time:** {run_time}\n"
+                f"**Mode:** passthrough (no LLM)\n\n"
+                f"## Error\n\n```\n{error_msg}\n```\n"
+            )
+            logger.error("Job '%s' passthrough script failed: %s", job_name, error_msg)
+            return False, output, "", error_msg
+
+    # ── Standard mode: run through LLM agent ──
     from run_agent import AIAgent
-    
+
     # Initialize SQLite session store so cron job messages are persisted
     # and discoverable via session_search (same pattern as gateway/run.py).
     _session_db = None
@@ -533,9 +568,7 @@ def run_job(job: dict) -> tuple[bool, str, str, Optional[str]]:
         _session_db = SessionDB()
     except Exception as e:
         logger.debug("Job '%s': SQLite session store not available: %s", job.get("id", "?"), e)
-    
-    job_id = job["id"]
-    job_name = job["name"]
+
     prompt = _build_job_prompt(job)
     origin = _resolve_origin(job)
     _cron_session_id = f"cron_{job_id}_{_hermes_now().strftime('%Y%m%d_%H%M%S')}"
@@ -869,7 +902,8 @@ def tick(verbose: bool = True, adapters=None, loop=None) -> int:
                 # output is already saved above).  Failed jobs always deliver.
                 deliver_content = final_response if success else f"⚠️ Cron job '{job.get('name', job['id'])}' failed:\n{error}"
                 should_deliver = bool(deliver_content)
-                if should_deliver and success and SILENT_MARKER in deliver_content.strip().upper():
+                # Passthrough jobs always deliver — no SILENT suppression
+                if should_deliver and success and not job.get("passthrough") and SILENT_MARKER in deliver_content.strip().upper():
                     logger.info("Job '%s': agent returned %s — skipping delivery", job["id"], SILENT_MARKER)
                     should_deliver = False
 

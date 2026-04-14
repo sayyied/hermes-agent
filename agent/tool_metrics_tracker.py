@@ -53,8 +53,14 @@ class ToolMetrics:
     last_success: Optional[str] = None
     last_failure: Optional[str] = None
     error_patterns: Dict[str, int] = field(default_factory=dict)
+    # HDPO-inspired usefulness tracking
+    avg_usefulness: float = 0.0
+    avg_accuracy_impact: float = 0.0
+    avg_efficiency: float = 0.0
+    invocation_count: int = 0
+    skip_count: int = 0
     updated_at: str = field(default_factory=lambda: datetime.now().isoformat())
-    
+
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
@@ -281,7 +287,7 @@ class ToolMetricsTracker:
         """Get overall tool health report."""
         if not self.metrics:
             return {"status": "no_data"}
-        
+
         # Find problematic tools
         problematic = []
         for key, metrics in self.metrics.items():
@@ -292,7 +298,7 @@ class ToolMetricsTracker:
                     "success_rate": metrics.success_rate,
                     "failure_count": metrics.failure_count
                 })
-        
+
         # Find slow tools
         slow = []
         for key, metrics in self.metrics.items():
@@ -303,7 +309,23 @@ class ToolMetricsTracker:
                     "avg_latency_ms": metrics.avg_latency_ms,
                     "p95_latency_ms": metrics.p95_latency_ms
                 })
-        
+
+        # Find inefficient tools (HDPO-inspired)
+        inefficient = []
+        for key, metrics in self.metrics.items():
+            if metrics.avg_usefulness < 0.3 and metrics.total_calls >= 5:
+                inefficient.append({
+                    "tool": metrics.tool_name,
+                    "profile": metrics.profile,
+                    "avg_usefulness": metrics.avg_usefulness,
+                    "avg_accuracy_impact": metrics.avg_accuracy_impact,
+                    "avg_efficiency": metrics.avg_efficiency,
+                    "invocation_rate": (
+                        metrics.invocation_count /
+                        max(metrics.invocation_count + metrics.skip_count, 1)
+                    ),
+                })
+
         return {
             "status": "healthy" if not problematic else "degraded",
             "total_tools": len(set(m.tool_name for m in self.metrics.values())),
@@ -314,8 +336,39 @@ class ToolMetricsTracker:
             ),
             "problematic_tools": problematic,
             "slow_tools": slow,
+            "inefficient_tools": inefficient,
             "timestamp": datetime.now().isoformat()
         }
+
+    def record_usefulness(
+        self,
+        tool_name: str,
+        accuracy_score: float,
+        efficiency_score: float,
+        combined_score: float,
+    ):
+        """Record HDPO-style usefulness score for a tool call."""
+        key = f"{tool_name}:{self.profile}"
+        if key not in self.metrics:
+            self.metrics[key] = ToolMetrics(
+                tool_name=tool_name,
+                profile=self.profile,
+            )
+
+        metrics = self.metrics[key]
+
+        # Rolling average (exponential moving average like latency)
+        alpha = 0.15
+        if metrics.total_calls <= 1:
+            metrics.avg_usefulness = combined_score
+            metrics.avg_accuracy_impact = accuracy_score
+            metrics.avg_efficiency = efficiency_score
+        else:
+            metrics.avg_usefulness = alpha * combined_score + (1 - alpha) * metrics.avg_usefulness
+            metrics.avg_accuracy_impact = alpha * accuracy_score + (1 - alpha) * metrics.avg_accuracy_impact
+            metrics.avg_efficiency = alpha * efficiency_score + (1 - alpha) * metrics.avg_efficiency
+
+        metrics.updated_at = datetime.now().isoformat()
 
 
 # Global instance

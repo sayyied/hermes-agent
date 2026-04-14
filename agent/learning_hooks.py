@@ -15,6 +15,8 @@ logger = logging.getLogger(__name__)
 _learning_system = None
 _reflection_engine = None
 _guardrails = None
+_thermal_vault = None
+_dead_code_detector = None
 
 def _get_learning_system():
     """Lazy init learning system."""
@@ -48,6 +50,52 @@ def _get_guardrails():
         except Exception as e:
             logger.debug(f"Guardrails not available: {e}")
     return _guardrails
+
+
+def _get_thermal_vault():
+    """Lazy init thermal vault."""
+    global _thermal_vault
+    if _thermal_vault is None:
+        try:
+            from agent.thermal_mass import get_thermal_vault
+            _thermal_vault = get_thermal_vault()
+        except Exception as e:
+            logger.debug(f"Thermal vault not available: {e}")
+    return _thermal_vault
+
+
+def _get_dead_code_detector():
+    """Lazy init dead code detector."""
+    global _dead_code_detector
+    if _dead_code_detector is None:
+        try:
+            from agent import dead_code_detector
+            _dead_code_detector = dead_code_detector
+        except Exception as e:
+            logger.debug(f"Dead code detector not available: {e}")
+    return _dead_code_detector
+
+
+def on_tool_complete(tool_name: str, function_args: dict, result: str, **kwargs) -> Optional[str]:
+    """
+    Hook called after a tool completes. Checks for dead code in Python files.
+
+    Returns a warning string if dead code is detected, else None.
+    This is called from model_tools.py post_tool_call hook.
+    """
+    detector = _get_dead_code_detector()
+    if detector is None:
+        return None
+    try:
+        return detector.on_post_tool_call(
+            tool_name=tool_name,
+            function_args=function_args,
+            result=result,
+            **kwargs,
+        )
+    except Exception as e:
+        logger.debug(f"Dead code check failed: {e}")
+        return None
 
 
 async def on_conversation_complete(
@@ -125,6 +173,29 @@ async def on_conversation_complete(
                 f"Reflection: {len(reflection.what_worked)} things worked, "
                 f"{len(reflection.what_went_wrong)} issues found"
             )
+
+            # Deposit into thermal vault for weighted accumulation
+            vault = _get_thermal_vault()
+            if vault:
+                vault.deposit(
+                    signal_type="skill_candidate",
+                    source="reflection",
+                    content=reflection.task_summary[:500],
+                    base_weight=0.8,  # Skill candidates start hot
+                    metadata={
+                        "what_worked": reflection.what_worked[:5],
+                        "what_went_wrong": getattr(reflection, 'what_went_wrong', [])[:5],
+                    },
+                )
+
+            # Queue for GEPA optimization via bridge (only if thermal mass sufficient)
+            try:
+                from agent.gepa_bridge import queue_skill_for_evolution
+                evo_id = queue_skill_for_evolution(reflection.to_dict())
+                if evo_id:
+                    logger.info(f"Queued for GEPA evolution: {evo_id}")
+            except Exception as e:
+                logger.debug(f"GEPA queue failed (non-critical): {e}")
         
         if reflection and reflection.what_went_wrong:
             # Notify about lessons learned
@@ -132,6 +203,18 @@ async def on_conversation_complete(
                 "📚 Lesson Learned",
                 f"Issues: {', '.join(reflection.what_went_wrong[:3])}"
             )
+
+            # Deposit errors/lessons into thermal vault
+            vault = _get_thermal_vault()
+            if vault:
+                for lesson in reflection.what_went_wrong[:3]:
+                    vault.deposit(
+                        signal_type="lesson",
+                        source="reflection",
+                        content=str(lesson)[:500],
+                        base_weight=0.6,  # Lessons start warm
+                        metadata={"task_summary": reflection.task_summary[:200]},
+                    )
             
     except Exception as e:
         logger.debug(f"Learning hook failed: {e}")

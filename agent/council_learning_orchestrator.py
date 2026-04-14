@@ -133,9 +133,9 @@ class CouncilLearningOrchestrator:
     async def _get_profile_reflections(
         self,
         profile: str,
-        hours: int = 24
+        hours: int = 168  # 7 days — wider window to capture batch reflections
     ) -> List[Dict[str, Any]]:
-        """Get recent reflections for a profile from Honcho."""
+        """Get recent reflections for a profile from Honcho (with pagination)."""
         try:
             workspace_id = "learning"
             session_id = f"reflections_{profile}"
@@ -147,45 +147,55 @@ class CouncilLearningOrchestrator:
                 timeout=5,
             )
 
-            # Get messages from Honcho (POST to /messages/list per Honcho API)
-            r = requests.post(
-                f"{HONCHO_URL}/v3/workspaces/{workspace_id}/sessions/{session_id}/messages/list",
-                json={"limit": 100},
-                timeout=10,
-            )
-            
-            if r.status_code in (200, 201):
+            # Paginate through all messages from Honcho
+            all_messages = []
+            page = 1
+            while True:
+                r = requests.post(
+                    f"{HONCHO_URL}/v3/workspaces/{workspace_id}/sessions/{session_id}/messages/list",
+                    json={"limit": 50, "page": page},
+                    timeout=15,
+                )
+
+                if r.status_code not in (200, 201):
+                    logger.warning(f"Failed to get reflections for {profile}: {r.status_code}")
+                    break
+
                 data = r.json()
                 messages = data.get("items", data.get("messages", []))
-                reflections = []
-                
-                for msg in messages:
-                    try:
-                        content = json.loads(msg.get("content", "{}"))
-                        if "task_summary" in content:
-                            reflections.append(content)
-                    except:
-                        pass
-                
-                # Filter by time if needed
-                cutoff = datetime.now() - timedelta(hours=hours)
-                recent_reflections = []
-                
-                for refl in reflections:
-                    try:
-                        ts = refl.get("timestamp")
-                        if ts:
-                            refl_time = datetime.fromisoformat(ts.replace('Z', '+00:00'))
-                            if refl_time >= cutoff:
-                                recent_reflections.append(refl)
-                    except:
-                        recent_reflections.append(refl)  # Include if can't parse time
-                
-                return recent_reflections
-            else:
-                logger.warning(f"Failed to get reflections for {profile}: {r.status_code}")
-                return []
-                
+                all_messages.extend(messages)
+
+                # Check if more pages exist
+                total_pages = data.get("pages", 1)
+                if page >= total_pages:
+                    break
+                page += 1
+
+            reflections = []
+            for msg in all_messages:
+                try:
+                    content = json.loads(msg.get("content", "{}"))
+                    if "task_summary" in content:
+                        reflections.append(content)
+                except:
+                    pass
+
+            # Filter by time — keep reflections within window
+            cutoff = datetime.now() - timedelta(hours=hours)
+            recent_reflections = []
+
+            for refl in reflections:
+                try:
+                    ts = refl.get("timestamp")
+                    if ts:
+                        refl_time = datetime.fromisoformat(ts.replace('Z', '+00:00'))
+                        if refl_time >= cutoff:
+                            recent_reflections.append(refl)
+                except:
+                    recent_reflections.append(refl)  # Include if can't parse time
+
+            return recent_reflections
+
         except Exception as e:
             logger.debug(f"Error getting reflections for {profile}: {e}")
             return []
