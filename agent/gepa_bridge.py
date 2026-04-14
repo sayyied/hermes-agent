@@ -1,0 +1,347 @@
+"""
+GEPA Bridge — Connects ALS to hermes-agent-self-evolution.
+
+Routes ALS skill candidates through GEPA optimization.
+Transforms Honcho reflections into GEPA eval datasets.
+Deploys optimized skills back into the system.
+
+Usage:
+    from agent.gepa_bridge import queue_skill_for_evolution, run_evolution_batch
+
+    # Queue a skill candidate from a reflection
+    queue_skill_for_evolution(reflection)
+
+    # Run batch evolution (called by cron)
+    results = run_evolution_batch(max_candidates=3, budget_cents=500)
+"""
+
+import json
+import logging
+import os
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+from typing import Dict, List, Optional, Any
+
+logger = logging.getLogger(__name__)
+
+HERMES_ROOT = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes"))
+HERMES_AGENT = Path.home() / ".hermes" / "hermes-agent"
+GEPA_REPO = Path.home() / "hermes-agent-self-evolution"
+EVOLUTION_QUEUE = HERMES_ROOT / "learning" / "evolution_queue"
+EVOLUTION_RESULTS = HERMES_ROOT / "learning" / "evolution_results"
+HONCHO_URL = os.environ.get("HONCHO_API_URL", "http://localhost:8001")
+
+
+def _ensure_dirs():
+    """Ensure required directories exist."""
+    EVOLUTION_QUEUE.mkdir(parents=True, exist_ok=True)
+    EVOLUTION_RESULTS.mkdir(parents=True, exist_ok=True)
+
+
+def queue_skill_for_evolution(reflection: Dict[str, Any]) -> Optional[str]:
+    """Queue a skill candidate from an ALS reflection for GEPA optimization.
+
+    Args:
+        reflection: The reflection dict with task_summary, what_worked, tool_calls, etc.
+
+    Returns:
+        Queue entry ID or None if not eligible.
+    """
+    _ensure_dirs()
+
+    if not reflection.get("skill_candidate"):
+        return None
+
+    # Extract key info
+    summary = reflection.get("task_summary", "")[:200]
+    what_worked = reflection.get("what_worked", [])
+    tool_calls = reflection.get("tool_calls", [])
+    timestamp = reflection.get("timestamp", datetime.now().isoformat())
+
+    # Generate a skill name from the summary
+    import re
+    words = re.findall(r'[a-z]{3,}', summary.lower())
+    stop_words = {"the", "and", "for", "with", "that", "this", "from", "was", "were", "been"}
+    meaningful = [w for w in words if w not in stop_words][:4]
+    skill_name = "-".join(meaningful) if meaningful else "unnamed"
+
+    # Check if this skill already exists
+    existing_skill = _find_existing_skill(skill_name)
+
+    entry = {
+        "id": f"evo_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{skill_name}",
+        "skill_name": skill_name,
+        "summary": summary,
+        "what_worked": what_worked,
+        "tool_calls": [t.get("name", str(t)) if isinstance(t, dict) else str(t) for t in tool_calls[:5]],
+        "existing_skill": existing_skill,
+        "queued_at": timestamp,
+        "status": "queued",
+    }
+
+    # Save to queue
+    queue_file = EVOLUTION_QUEUE / f"{entry['id']}.json"
+    queue_file.write_text(json.dumps(entry, indent=2))
+    logger.info(f"Queued skill for evolution: {skill_name} ({entry['id']})")
+
+    return entry["id"]
+
+
+def _find_existing_skill(skill_name: str) -> Optional[str]:
+    """Check if a skill with this name already exists."""
+    skills_dir = HERMES_AGENT / "skills"
+    for skill_md in skills_dir.rglob("SKILL.md"):
+        try:
+            content = skill_md.read_text()[:500]
+            if f"name: {skill_name}" in content or f'name: "{skill_name}"' in content:
+                return str(skill_md)
+            if skill_md.parent.name == skill_name:
+                return str(skill_md)
+        except Exception:
+            continue
+    return None
+
+
+def get_queued_candidates() -> List[Dict[str, Any]]:
+    """Get all queued evolution candidates."""
+    _ensure_dirs()
+    candidates = []
+
+    for f in sorted(EVOLUTION_QUEUE.glob("evo_*.json")):
+        try:
+            entry = json.loads(f.read_text())
+            if entry.get("status") == "queued":
+                candidates.append(entry)
+        except Exception:
+            continue
+
+    return candidates
+
+
+def _get_thermal_vault():
+    """Lazy load thermal vault."""
+    try:
+        from agent.thermal_mass import get_thermal_vault
+        return get_thermal_vault()
+    except Exception:
+        return None
+
+
+def run_evolution_batch(
+    max_candidates: int = 3,
+    iterations: int = 5,
+    optimizer_model: str = "openrouter/google/gemini-2.5-flash-lite",
+    eval_model: str = "openrouter/google/gemini-2.5-flash-lite",
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Run GEPA optimization on queued skill candidates.
+
+    Uses thermal vault to prioritize hot signals and check if
+    clusters have accumulated sufficient thermal mass before evolving.
+
+    Args:
+        max_candidates: Maximum number of skills to evolve in one batch.
+        iterations: GEPA optimization iterations per skill.
+        optimizer_model: Model for GEPA reflections.
+        eval_model: Model for LLM-as-judge scoring.
+        dry_run: If True, only report what would be done.
+
+    Returns:
+        Batch results dict.
+    """
+    _ensure_dirs()
+    candidates = get_queued_candidates()
+
+    if not candidates:
+        # Check if thermal vault has triggered clusters even without queue
+        vault = _get_thermal_vault()
+        if vault:
+            triggered = vault.get_triggered_clusters()
+            if triggered:
+                return {
+                    "status": "thermal_ready",
+                    "message": f"{len(triggered)} thermal clusters triggered but no candidates queued",
+                    "triggered_topics": [t[0] for t in triggered[:5]],
+                }
+        return {"status": "empty", "message": "No candidates queued for evolution"}
+
+    # Thermal vault: sort candidates by thermal weight
+    vault = _get_thermal_vault()
+    thermal_info = {}
+    if vault:
+        snapshot = vault.thermal_snapshot()
+        thermal_info = {
+            "hot_signals": snapshot["temperature_distribution"]["hot"],
+            "warm_signals": snapshot["temperature_distribution"]["warm"],
+            "triggered_clusters": len(snapshot["triggered_clusters"]),
+        }
+        # Sort candidates: prefer those with higher thermal mass
+        def thermal_score(candidate):
+            skill_name = candidate.get("skill_name", "")
+            # Check if any hot signals relate to this skill
+            hot = vault.get_hot_signals(limit=50)
+            matches = [s for s in hot if skill_name.replace("-", " ") in s.content.lower()]
+            if matches:
+                return max(s.current_weight() for s in matches)
+            return 0.0
+        candidates.sort(key=thermal_score, reverse=True)
+
+    # Take the top N candidates
+    batch = candidates[:max_candidates]
+    results = {
+        "started_at": datetime.now().isoformat(),
+        "candidates_processed": len(batch),
+        "results": [],
+        "errors": [],
+        "thermal_info": thermal_info,
+    }
+
+    for candidate in batch:
+        skill_name = candidate["skill_name"]
+        entry_id = candidate["id"]
+        logger.info(f"Evolving skill: {skill_name} ({entry_id})")
+
+        try:
+            if dry_run:
+                results["results"].append({
+                    "skill": skill_name,
+                    "entry_id": entry_id,
+                    "status": "dry_run",
+                    "message": f"Would evolve {skill_name} with {iterations} iterations",
+                })
+            else:
+                # Set up environment for evolution
+                env = os.environ.copy()
+                env["HERMES_AGENT_REPO"] = str(HERMES_AGENT)
+                env["PYTHONPATH"] = str(GEPA_REPO)
+
+                # Run GEPA evolution from the self-evolution repo
+                cmd = [
+                    sys.executable, "-m", "evolution.skills.evolve_skill",
+                    "--skill", skill_name,
+                    "--iterations", str(iterations),
+                    "--eval-source", "synthetic",
+                    "--optimizer-model", optimizer_model,
+                    "--eval-model", eval_model,
+                    "--hermes-repo", str(HERMES_AGENT),
+                ]
+
+                # If existing skill, use sessiondb data too
+                if candidate.get("existing_skill"):
+                    cmd.extend(["--eval-source", "auto"])
+
+                result = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=600,  # 10 minute timeout per skill
+                    env=env,
+                    cwd=str(GEPA_REPO),
+                )
+
+                if result.returncode == 0:
+                    results["results"].append({
+                        "skill": skill_name,
+                        "entry_id": entry_id,
+                        "status": "evolved",
+                        "output": result.stdout[-2000:],  # Last 2K chars
+                    })
+                    # Mark as completed
+                    _update_queue_status(entry_id, "completed")
+                else:
+                    results["results"].append({
+                        "skill": skill_name,
+                        "entry_id": entry_id,
+                        "status": "failed",
+                        "error": result.stderr[-1000:],
+                    })
+                    _update_queue_status(entry_id, "failed")
+                    results["errors"].append(f"{skill_name}: {result.stderr[-200:]}")
+
+        except subprocess.TimeoutExpired:
+            results["results"].append({
+                "skill": skill_name,
+                "entry_id": entry_id,
+                "status": "timeout",
+                "error": "Evolution timed out after 600s",
+            })
+            results["errors"].append(f"{skill_name}: timeout")
+        except Exception as e:
+            results["results"].append({
+                "skill": skill_name,
+                "entry_id": entry_id,
+                "status": "error",
+                "error": str(e),
+            })
+            results["errors"].append(f"{skill_name}: {e}")
+
+    results["completed_at"] = datetime.now().isoformat()
+
+    # Run thermal consolidation after batch
+    vault = _get_thermal_vault()
+    if vault:
+        consolidation = vault.consolidate()
+        results["thermal_consolidation"] = {
+            "status": consolidation["status"],
+            "pruned": consolidation.get("pruned_count", 0),
+            "remaining": consolidation.get("after_count", 0),
+            "triggered": consolidation.get("triggered", 0),
+        }
+
+    # Save batch results
+    result_file = EVOLUTION_RESULTS / f"batch_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+    result_file.write_text(json.dumps(results, indent=2))
+
+    return results
+
+
+def _update_queue_status(entry_id: str, status: str):
+    """Update the status of a queued entry."""
+    queue_file = EVOLUTION_QUEUE / f"{entry_id}.json"
+    if queue_file.exists():
+        entry = json.loads(queue_file.read_text())
+        entry["status"] = status
+        entry["updated_at"] = datetime.now().isoformat()
+        queue_file.write_text(json.dumps(entry, indent=2))
+
+
+def get_evolution_stats() -> Dict[str, Any]:
+    """Get evolution statistics."""
+    _ensure_dirs()
+
+    queued = len(get_queued_candidates())
+    completed = len(list(EVOLUTION_QUEUE.glob("evo_*.json"))) - queued
+    batch_results = len(list(EVOLUTION_RESULTS.glob("batch_*.json")))
+
+    return {
+        "queued": queued,
+        "completed": completed,
+        "batches_run": batch_results,
+        "queue_dir": str(EVOLUTION_QUEUE),
+        "results_dir": str(EVOLUTION_RESULTS),
+    }
+
+
+def sync_new_skills_to_gepa():
+    """Sync newly created skills from ~/.hermes/skills to hermes-agent/skills so GEPA can find them."""
+    src_dir = HERMES_ROOT / "skills"
+    dst_dir = HERMES_AGENT / "skills"
+    synced = 0
+
+    if not src_dir.exists():
+        return 0
+
+    for skill_md in src_dir.rglob("SKILL.md"):
+        rel = skill_md.relative_to(src_dir)
+        dst = dst_dir / rel
+
+        if not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            import shutil
+            shutil.copy2(skill_md, dst)
+            synced += 1
+            logger.info(f"Synced skill to GEPA: {rel}")
+
+    return synced

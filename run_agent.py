@@ -7372,12 +7372,27 @@ class AIAgent:
                     spinner.start()
                 _spinner_result = None
                 try:
+                    # Track tool call timing
+                    _tool_start = time.time()
+                    
                     function_result = handle_function_call(
                         function_name, function_args, effective_task_id,
                         tool_call_id=tool_call.id,
                         session_id=self.session_id or "",
                         enabled_tools=list(self.valid_tool_names) if self.valid_tool_names else None,
                     )
+                    
+                    # Record tool metrics
+                    _tool_latency = (time.time() - _tool_start) * 1000  # Convert to ms
+                    _tool_success = not (isinstance(function_result, str) and "error" in function_result.lower())
+                    _tool_error = None if _tool_success else str(function_result)[:200]
+                    
+                    try:
+                        from agent.tool_metrics_tracker import track_tool_call
+                        track_tool_call(function_name, _tool_success, _tool_latency, _tool_error)
+                    except ImportError:
+                        pass  # Metrics tracker not available
+                    
                     _spinner_result = function_result
                 except Exception as tool_error:
                     function_result = f"Error executing tool '{function_name}': {tool_error}"
@@ -10471,6 +10486,75 @@ class AIAgent:
                 )
             except Exception as exc:
                 logger.warning("post_llm_call hook failed: %s", exc)
+
+        # ── Behavioral Guardrails Check ─────────────────────────────
+        # Validate and optionally correct the final response
+        if final_response and not interrupted:
+            try:
+                from agent.learning_hooks import on_response_generate
+                # Collect tool_calls from assistant messages for guardrail checks
+                all_tool_calls = []
+                for m in messages:
+                    if m.get("role") == "assistant" and m.get("tool_calls"):
+                        all_tool_calls.extend(m["tool_calls"])
+                final_response = on_response_generate(
+                    self,
+                    response_text=final_response,
+                    context={
+                        "user_message": original_user_message,
+                        "api_calls": api_call_count,
+                        "tool_count": sum(1 for m in messages if m.get("role") == "tool"),
+                        "tool_calls": all_tool_calls,
+                        "model": self.model,
+                        "completed": completed,
+                    }
+                )
+            except Exception as exc:
+                logger.debug("Guardrails check failed: %s", exc)
+
+        # ── Learning Reflection Hook ────────────────────────────────
+        # Trigger post-task reflection for autonomous learning.
+        # Runs in a background thread to avoid blocking response delivery.
+        if final_response and not interrupted:
+            try:
+                import threading
+                _error_count = sum(
+                    1 for m in messages
+                    if m.get("role") == "tool"
+                    and "error" in str(m.get("content", "")).lower()
+                )
+                _messages_snapshot = list(messages)
+                _user_msg = original_user_message
+                _final_resp = final_response
+                _api_calls = api_call_count
+                _completed = completed
+                _budget_used = getattr(self, "iteration_budget", None)
+                _budget_used = _budget_used.used if _budget_used else 0
+
+                def _run_reflection():
+                    import asyncio as _asyncio
+                    try:
+                        from agent.learning_hooks import on_conversation_complete
+                        loop = _asyncio.new_event_loop()
+                        _asyncio.set_event_loop(loop)
+                        loop.run_until_complete(on_conversation_complete(
+                            agent_instance=self,
+                            user_message=_user_msg,
+                            final_response=_final_resp,
+                            messages=_messages_snapshot,
+                            api_calls=_api_calls,
+                            completed=_completed,
+                            iteration_budget_used=_budget_used,
+                            error_count=_error_count,
+                        ))
+                        loop.close()
+                    except Exception as exc:
+                        logger.debug("Learning reflection failed: %s", exc)
+
+                t = threading.Thread(target=_run_reflection, daemon=True, name="learning-reflection")
+                t.start()
+            except Exception as exc:
+                logger.debug("Failed to spawn learning reflection: %s", exc)
 
         # Extract reasoning from the last assistant message (if any)
         last_reasoning = None
