@@ -69,7 +69,18 @@ _SENSITIVE_WRITE_TARGET = (
 )
 
 # =========================================================================
-# Dangerous command patterns
+# Hard-blocked command patterns — auto-denied, no approval prompt
+# =========================================================================
+
+BLOCKED_PATTERNS = [
+    # Gateway protection: never allow agent to restart/stop/disable hermes services
+    (r'\bsystemctl\s+.*\b(stop|restart|disable|mask|kill)\b.*\bhermes[-_]?gateway\b',
+     "Gateway systemd control is HARD BLOCKED. Ask Travis to do this manually."),
+    (r'\bsystemctl\s+--user\s+.*\b(stop|restart|disable|mask|kill)\b.*\bhermes',
+     "Gateway systemd control is HARD BLOCKED. Ask Travis to do this manually."),
+]
+
+# Dangerous command patterns — prompts for approval
 # =========================================================================
 
 DANGEROUS_PATTERNS = [
@@ -181,6 +192,19 @@ def _normalize_command_for_detection(command: str) -> str:
     # Normalize Unicode (fullwidth Latin, halfwidth Katakana, etc.)
     command = unicodedata.normalize('NFKC', command)
     return command
+
+
+def detect_blocked_command(command: str) -> tuple:
+    """Check if a command matches any hard-blocked patterns.
+
+    Returns:
+        (is_blocked, description) or (False, None)
+    """
+    command_lower = _normalize_command_for_detection(command).lower()
+    for pattern, description in BLOCKED_PATTERNS:
+        if re.search(pattern, command_lower, re.IGNORECASE | re.DOTALL):
+            return (True, description)
+    return (False, None)
 
 
 def detect_dangerous_command(command: str) -> tuple:
@@ -606,6 +630,11 @@ def check_dangerous_command(command: str, env_type: str,
     if os.getenv("HERMES_YOLO_MODE") or is_current_session_yolo_enabled():
         return {"approved": True, "message": None}
 
+    # Hard-blocked commands — never approved, never prompted
+    is_blocked, block_reason = detect_blocked_command(command)
+    if is_blocked:
+        return {"approved": False, "message": f"⛔ BLOCKED: {block_reason}"}
+
     is_dangerous, pattern_key, description = detect_dangerous_command(command)
     if not is_dangerous:
         return {"approved": True, "message": None}
@@ -708,6 +737,11 @@ def check_all_command_guards(command: str, env_type: str,
     approval_mode = _get_approval_mode()
     if os.getenv("HERMES_YOLO_MODE") or is_current_session_yolo_enabled() or approval_mode == "off":
         return {"approved": True, "message": None}
+
+    # Hard-blocked commands — never approved, never prompted
+    is_blocked, block_reason = detect_blocked_command(command)
+    if is_blocked:
+        return {"approved": False, "message": f"⛔ BLOCKED: {block_reason}"}
 
     is_cli = os.getenv("HERMES_INTERACTIVE")
     is_gateway = os.getenv("HERMES_GATEWAY_SESSION")

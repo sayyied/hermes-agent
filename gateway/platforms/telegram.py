@@ -23,6 +23,10 @@ try:
         from telegram import LinkPreviewOptions
     except ImportError:
         LinkPreviewOptions = None
+    try:
+        from telegram import WebAppInfo
+    except ImportError:
+        WebAppInfo = None
     from telegram.ext import (
         Application,
         CommandHandler,
@@ -1113,6 +1117,37 @@ class TelegramAdapter(BasePlatformAdapter):
             return SendResult(success=True, message_id=str(msg.message_id))
         except Exception as e:
             logger.warning("[%s] send_update_prompt failed: %s", self.name, e)
+            return SendResult(success=False, error=str(e))
+
+    async def send_mini_app_button(
+        self, chat_id: str, text: str = "Tap below to open Hermes Terminal:",
+        url: str = None, metadata: Optional[Dict[str, Any]] = None,
+    ) -> SendResult:
+        """Send a message with a Telegram Mini App button."""
+        if not self._bot:
+            return SendResult(success=False, error="Not connected")
+
+        try:
+            if not url:
+                url = os.getenv("MINIAPP_URL", "https://tcf-ai.tail4aaeb8.ts.net:8643/miniapp/index.html")
+
+            thread_id = None
+            if metadata:
+                thread_id = metadata.get("thread_id") or metadata.get("message_thread_id")
+
+            keyboard = InlineKeyboardMarkup([[
+                InlineKeyboardButton("🖥 Hermes Terminal", web_app=WebAppInfo(url=url))
+            ]])
+
+            msg = await self._bot.send_message(
+                chat_id=int(chat_id),
+                text=text,
+                reply_markup=keyboard,
+                message_thread_id=int(thread_id) if thread_id else None,
+            )
+            return SendResult(success=True, message_id=str(msg.message_id))
+        except Exception as e:
+            logger.warning("[%s] send_mini_app_button failed: %s", self.name, e)
             return SendResult(success=False, error=str(e))
 
     async def send_exec_approval(
