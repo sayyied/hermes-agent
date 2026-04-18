@@ -76,6 +76,34 @@ def _get_dead_code_detector():
     return _dead_code_detector
 
 
+def _build_skill_index() -> str:
+    """Build compact skill index for reflection prompt.
+    
+    Returns a string like:
+        devops: self-evolution, als-pipeline-guide, integration-guardrails, ...
+        research: arxiv, duckduckgo-search, polymarket, ...
+    """
+    try:
+        from agent.skill_utils import get_all_skills_dirs, iter_skill_index_files, parse_frontmatter
+        skills_by_cat = {}
+        for skills_dir in get_all_skills_dirs():
+            for skill_md in iter_skill_index_files(skills_dir, "SKILL.md"):
+                try:
+                    fm = parse_frontmatter(skill_md.read_text()[:500])
+                    name = fm.get("name") or skill_md.parent.name
+                    cat = fm.get("category", "uncategorized")
+                    skills_by_cat.setdefault(cat, []).append(name)
+                except Exception:
+                    continue
+        lines = []
+        for cat, names in sorted(skills_by_cat.items()):
+            lines.append(f"{cat}: {', '.join(sorted(set(names)))}")
+        return "\n".join(lines)
+    except Exception as e:
+        logger.debug(f"Skill index build failed: {e}")
+        return ""
+
+
 def on_tool_complete(tool_name: str, function_args: dict, result: str, **kwargs) -> Optional[str]:
     """
     Hook called after a tool completes. Checks for dead code in Python files.
@@ -157,12 +185,14 @@ async def on_conversation_complete(
                 break
         
         # Run reflection (async) with correct signature
+        skill_index = _build_skill_index()
         reflection = await engine.reflect_on_task(
             user_message=user_message,
             final_response=final_response,
             tool_calls=tool_calls,
             success=completed,
-            error_message=error_message
+            error_message=error_message,
+            skill_index=skill_index
         )
         
         if reflection and reflection.skill_candidate:

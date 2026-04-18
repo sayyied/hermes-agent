@@ -67,7 +67,8 @@ class ReflectionResult:
         success: Optional[bool] = None,  # NEW: Did the task succeed?
         success_confidence: Optional[float] = None,  # NEW: 0.0-1.0 confidence
         error_rate: Optional[float] = None,  # NEW: error_count / tool_count
-        tool_calls: Optional[List[str]] = None  # NEW: Tools used in task
+        tool_calls: Optional[List[str]] = None,  # NEW: Tools used in task
+        skills_used: Optional[List[str]] = None  # NEW: Skills identified by reflection LLM
     ):
         self.reflection_id = reflection_id
         self.task_summary = task_summary
@@ -81,6 +82,7 @@ class ReflectionResult:
         self.success_confidence = success_confidence
         self.error_rate = error_rate
         self.tool_calls = tool_calls or []
+        self.skills_used = skills_used or []
         self.timestamp = datetime.now().isoformat()
     
     def to_dict(self) -> Dict[str, Any]:
@@ -91,6 +93,7 @@ class ReflectionResult:
             "what_worked": self.what_worked,
             "user_frustration": self.user_frustration,
             "skill_candidate": self.skill_candidate,
+            "skills_used": self.skills_used,
             "memory_priority": self.memory_priority,
             "success": self.success,
             "success_confidence": self.success_confidence,
@@ -106,7 +109,7 @@ class ReflectionEngine:
     def __init__(
         self,
         min_iterations: int = 5,
-        max_reflection_tokens: int = 1000,  # Increased for reliable JSON output
+        max_reflection_tokens: int = 1500,  # Increased for Gemini reasoning + JSON output
         store_in_cognee: bool = True
     ):
         self.min_iterations = min_iterations
@@ -147,7 +150,8 @@ class ReflectionEngine:
         tool_calls: List[Dict[str, Any]],
         success: bool,
         error_message: Optional[str] = None,
-        max_retries: int = 3
+        max_retries: int = 3,
+        skill_index: Optional[str] = None
     ) -> Optional[ReflectionResult]:
         """Generate reflection for a completed task.
         
@@ -158,6 +162,7 @@ class ReflectionEngine:
             success: Whether task completed successfully
             error_message: Error message if task failed
             max_retries: Number of retries on JSON parse failure
+            skill_index: Compact skill index for identifying skills_used
             
         Returns:
             ReflectionResult or raises exception if reflection fails
@@ -170,7 +175,8 @@ class ReflectionEngine:
             final_response=final_response,
             tool_calls=tool_calls,
             success=success,
-            error_message=error_message
+            error_message=error_message,
+            skill_index=skill_index
         )
         
         last_error = None
@@ -181,11 +187,11 @@ class ReflectionEngine:
                 response = await async_call_llm(
                     task="reflection_analysis",
                     provider="openrouter",
-                    model="anthropic/claude-3.5-haiku",
+                    model="google/gemini-2.5-flash-lite",
                     messages=[
                         {
                             "role": "system",
-                            "content": "You analyze completed tasks to extract lessons learned. Return ONLY valid JSON."
+                            "content": "You analyze completed tasks to extract lessons learned. Output ONLY a valid JSON object. Do not explain, reason, or add any text before or after the JSON. Start your response with { and end with }."
                         },
                         {"role": "user", "content": prompt}
                     ],
@@ -225,7 +231,8 @@ class ReflectionEngine:
         final_response: str,
         tool_calls: List[Dict[str, Any]],
         success: bool,
-        error_message: Optional[str]
+        error_message: Optional[str],
+        skill_index: Optional[str] = None
     ) -> str:
         """Build prompt for reflection analysis."""
         
@@ -240,6 +247,14 @@ class ReflectionEngine:
         
         success_str = "SUCCESS" if success else "FAILURE"
         
+        # Build skills section if index provided
+        skills_section = ""
+        if skill_index:
+            skills_section = f"""
+AVAILABLE SKILLS (by category):
+{skill_index}
+"""
+        
         prompt = f"""Analyze this completed task and extract lessons:
 
 TASK: {user_short}
@@ -250,7 +265,7 @@ OUTCOME: {success_str}
 TOOLS USED: {', '.join(tool_summary) if tool_summary else 'none'}
 
 RESPONSE: {response_short}
-
+{skills_section}
 Analyze and return JSON:
 {{
   "task_summary": "One-line summary of what was attempted",
@@ -258,12 +273,23 @@ Analyze and return JSON:
   "what_worked": ["list", "of", "successful", "approaches"],
   "user_frustration": "Any frustration signals detected or null",
   "skill_candidate": true/false,
+  "skills_used": ["exact", "skill", "names", "from", "index"],
   "memory_priority": "high/medium/low",
   "success": true/false/null,
   "success_confidence": 0.0-1.0,
   "error_rate": 0.0-1.0,
   "tool_calls": ["list", "of", "tool", "names", "used"]
-}}"""
+}}
+
+RULES for skill_candidate:
+- true ONLY if: task used a reusable workflow pattern that does NOT already have a skill, AND the workflow is likely needed again
+- false if: one-off task, simple fix, debugging session, or the approach already exists as a skill
+- Most tasks should be false
+
+RULES for skills_used:
+- List which skill(s) from the index above were relevant to this task
+- Use the exact skill name from the index (e.g. "browser-use", "polymarket-bot-debug")
+- Leave empty [] if no specific skill was used or if task was purely manual"""
         
         return prompt
     
@@ -307,6 +333,12 @@ Analyze and return JSON:
         error_rate = data.get("error_rate")
         tool_calls = data.get("tool_calls", [])
         
+        # Extract skills_used — validate it's a list of strings
+        skills_used = data.get("skills_used", [])
+        if not isinstance(skills_used, list):
+            skills_used = []
+        skills_used = [s for s in skills_used if isinstance(s, str) and s.strip()][:5]
+        
         # If success not explicitly provided, infer from what_went_wrong/what_worked
         if success is None:
             what_went_wrong = data.get("what_went_wrong", [])
@@ -342,7 +374,8 @@ Analyze and return JSON:
             success=success,
             success_confidence=success_confidence,
             error_rate=error_rate,
-            tool_calls=tool_calls
+            tool_calls=tool_calls,
+            skills_used=skills_used
         )
     
     async def _store_reflection(

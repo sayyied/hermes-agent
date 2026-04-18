@@ -60,15 +60,23 @@ def queue_skill_for_evolution(reflection: Dict[str, Any]) -> Optional[str]:
     tool_calls = reflection.get("tool_calls", [])
     timestamp = reflection.get("timestamp", datetime.now().isoformat())
 
-    # Generate a skill name from the summary
-    import re
-    words = re.findall(r'[a-z]{3,}', summary.lower())
-    stop_words = {"the", "and", "for", "with", "that", "this", "from", "was", "were", "been"}
-    meaningful = [w for w in words if w not in stop_words][:4]
-    skill_name = "-".join(meaningful) if meaningful else "unnamed"
+    # Match skills_used against real skill directories
+    skills_used = reflection.get("skills_used", [])
+    skill_name = None
+    existing_skill = None
 
-    # Check if this skill already exists
-    existing_skill = _find_existing_skill(skill_name)
+    if skills_used:
+        for candidate_name in skills_used:
+            found = _find_existing_skill(candidate_name)
+            if found:
+                skill_name = candidate_name
+                existing_skill = found
+                break
+
+    if not skill_name:
+        # No real skill matched — can't evolve what doesn't exist
+        logger.debug(f"Skipping evolution queue — no matching skill from skills_used={skills_used}")
+        return None
 
     entry = {
         "id": f"evo_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{skill_name}",
@@ -203,6 +211,19 @@ def run_evolution_batch(
         entry_id = candidate["id"]
         logger.info(f"Evolving skill: {skill_name} ({entry_id})")
 
+        # Safety check: verify skill actually exists before launching subprocess
+        if not candidate.get("existing_skill"):
+            if not _find_existing_skill(skill_name):
+                results["results"].append({
+                    "skill": skill_name,
+                    "entry_id": entry_id,
+                    "status": "skipped",
+                    "error": f"Skill '{skill_name}' not found — skipping",
+                })
+                _update_queue_status(entry_id, "failed")
+                results["errors"].append(f"{skill_name}: skill not found (skipped)")
+                continue
+
         try:
             if dry_run:
                 results["results"].append({
@@ -251,14 +272,18 @@ def run_evolution_batch(
                     # Mark as completed
                     _update_queue_status(entry_id, "completed")
                 else:
+                    # Combine stderr + stdout for full error context
+                    # (Rich console errors go to stdout, not stderr)
+                    error_text = (result.stderr or "") + (result.stdout or "")
+                    error_text = error_text.strip()[-1000:]
                     results["results"].append({
                         "skill": skill_name,
                         "entry_id": entry_id,
                         "status": "failed",
-                        "error": result.stderr[-1000:],
+                        "error": error_text,
                     })
                     _update_queue_status(entry_id, "failed")
-                    results["errors"].append(f"{skill_name}: {result.stderr[-200:]}")
+                    results["errors"].append(f"{skill_name}: {error_text[-200:]}")
 
         except subprocess.TimeoutExpired:
             results["results"].append({

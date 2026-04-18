@@ -7995,7 +7995,7 @@ class AIAgent:
         # Record the execution thread so interrupt()/clear_interrupt() can
         # scope the tool-level interrupt signal to THIS agent's thread only.
         # Must be set before clear_interrupt() which uses it.
-        self._execution_thread_id = threading.current_thread().ident
+        #self._execution_thread_id = threading.current_thread().ident
 
         # Clear any stale interrupt state at start
         self.clear_interrupt()
@@ -10517,7 +10517,7 @@ class AIAgent:
         # Runs in a background thread to avoid blocking response delivery.
         if final_response and not interrupted:
             try:
-                import threading
+                # threading already imported at module level (line 37)
                 _error_count = sum(
                     1 for m in messages
                     if m.get("role") == "tool"
