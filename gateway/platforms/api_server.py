@@ -2509,6 +2509,37 @@ class APIServerAdapter(BasePlatformAdapter):
         if hasattr(task, "add_done_callback"):
             task.add_done_callback(self._background_tasks.discard)
 
+        stream = body.get("stream", False)
+        if stream:
+            # Stream SSE directly from the POST response (app expects this)
+            response = web.StreamResponse(
+                status=200,
+                headers={
+                    "Content-Type": "text/event-stream",
+                    "Cache-Control": "no-cache",
+                    "X-Accel-Buffering": "no",
+                },
+            )
+            await response.prepare(request)
+            try:
+                while True:
+                    try:
+                        event = await asyncio.wait_for(q.get(), timeout=30.0)
+                    except asyncio.TimeoutError:
+                        await response.write(b": keepalive\n\n")
+                        continue
+                    if event is None:
+                        await response.write(b": stream closed\n\n")
+                        break
+                    payload = f"data: {json.dumps(event)}\n\n"
+                    await response.write(payload.encode())
+            except Exception as exc:
+                logger.debug("[api_server] SSE stream error for run %s: %s", run_id, exc)
+            finally:
+                self._run_streams.pop(run_id, None)
+                self._run_streams_created.pop(run_id, None)
+            return response
+
         return web.json_response({"run_id": run_id, "status": "started"}, status=202)
 
     async def _handle_run_events(self, request: "web.Request") -> "web.StreamResponse":
