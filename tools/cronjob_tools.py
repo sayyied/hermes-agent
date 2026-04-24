@@ -217,6 +217,8 @@ def _format_job(job: Dict[str, Any]) -> Dict[str, Any]:
         result["script"] = job["script"]
     if job.get("enabled_toolsets"):
         result["enabled_toolsets"] = job["enabled_toolsets"]
+    if job.get("passthrough"):
+        result["passthrough"] = True
     return result
 
 
@@ -237,6 +239,7 @@ def cronjob(
     reason: Optional[str] = None,
     script: Optional[str] = None,
     enabled_toolsets: Optional[List[str]] = None,
+    passthrough: Optional[bool] = None,
     task_id: str = None,
 ) -> str:
     """Unified cron job management tool."""
@@ -275,6 +278,7 @@ def cronjob(
                 base_url=_normalize_optional_job_value(base_url, strip_trailing_slash=True),
                 script=_normalize_optional_job_value(script),
                 enabled_toolsets=enabled_toolsets or None,
+                passthrough=passthrough,
             )
             return json.dumps(
                 {
@@ -366,6 +370,10 @@ def cronjob(
                 updates["script"] = _normalize_optional_job_value(script) if script else None
             if enabled_toolsets is not None:
                 updates["enabled_toolsets"] = enabled_toolsets or None
+            if passthrough is not None:
+                updates["passthrough"] = bool(passthrough)
+            if passthrough is not None:
+                updates["passthrough"] = bool(passthrough)
             if repeat is not None:
                 # Normalize: treat 0 or negative as None (infinite)
                 normalized_repeat = None if repeat <= 0 else repeat
@@ -470,6 +478,10 @@ Important safety rule: cron-run sessions should not recursively schedule more cr
                 "items": {"type": "string"},
                 "description": "Optional list of toolset names to restrict the job's agent to (e.g. [\"web\", \"terminal\", \"file\", \"delegation\"]). When set, only tools from these toolsets are loaded, significantly reducing input token overhead. When omitted, all default tools are loaded. Infer from the job's prompt — e.g. use \"web\" if it calls web_search, \"terminal\" if it runs scripts, \"file\" if it reads files, \"delegation\" if it calls delegate_task. On update, pass an empty array to clear."
             },
+            "passthrough": {
+                "type": "boolean",
+                "description": "If true with a script, deliver script output directly without LLM processing. No agent is created. SILENT suppression is disabled — output always delivers. Ideal for raw monitoring reports."
+            },
         },
         "required": ["action"]
     }
@@ -515,6 +527,7 @@ registry.register(
         reason=args.get("reason"),
         script=args.get("script"),
         enabled_toolsets=args.get("enabled_toolsets"),
+        passthrough=args.get("passthrough"),
         task_id=kw.get("task_id"),
     ))(),
     check_fn=check_cronjob_requirements,

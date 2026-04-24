@@ -3027,6 +3027,15 @@ async def async_call_llm(
     # endpoint-specific temperature overrides can distinguish
     # api.moonshot.ai vs api.kimi.com/coding even on auto-detected routes.
     _client_base = str(getattr(client, "base_url", "") or "")
+    _base_info = _client_base or str(resolved_base_url or "")
+    if task:
+        logger.info(
+            "Auxiliary %s (async): using %s (%s)%s",
+            task,
+            resolved_provider or "auto",
+            final_model or "default",
+            f" at {_base_info}" if _base_info and "openrouter" not in _base_info else "",
+        )
     kwargs = _build_call_kwargs(
         resolved_provider, final_model, messages,
         temperature=temperature, max_tokens=max_tokens,

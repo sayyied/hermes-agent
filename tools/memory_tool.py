@@ -46,6 +46,76 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+
+def _log_memory_failure(event: str, target: str, error: str, **extra: Any) -> None:
+    """Persist critical memory failures to a dedicated log + JSON summary.
+
+    Memory is a critical subsystem. If writes or overflow handling break, we want
+    a durable signal outside transient stdout so monitors and humans can spot it.
+    """
+    try:
+        from datetime import datetime
+
+        logs_dir = get_hermes_home() / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        now = datetime.now()
+
+        line = {
+            "timestamp": now.isoformat(),
+            "event": event,
+            "target": target,
+            "error": str(error),
+            "extra": extra or {},
+        }
+        with open(logs_dir / "memory_failures.log", "a", encoding="utf-8") as f:
+            f.write(json.dumps(line, ensure_ascii=False) + "\n")
+
+        summary_path = logs_dir / "memory_health.json"
+        summary = {}
+        if summary_path.exists():
+            try:
+                summary = json.loads(summary_path.read_text())
+            except Exception:
+                summary = {}
+        summary["last_failure"] = line
+        summary["failure_count"] = int(summary.get("failure_count", 0)) + 1
+        summary["status"] = "degraded"
+        summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False))
+    except Exception as log_exc:
+        logger.error("Failed to persist memory failure log: %s", log_exc)
+
+
+def _log_memory_success(event: str, target: str, **extra: Any) -> None:
+    """Update memory health status after successful critical operations."""
+    try:
+        from datetime import datetime
+
+        logs_dir = get_hermes_home() / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        now = datetime.now()
+        line = {
+            "timestamp": now.isoformat(),
+            "event": event,
+            "target": target,
+            "extra": extra or {},
+        }
+        summary_path = logs_dir / "memory_health.json"
+        summary = {}
+        if summary_path.exists():
+            try:
+                summary = json.loads(summary_path.read_text())
+            except Exception:
+                summary = {}
+        # Successful critical operations should normalize health state so stale
+        # test failures do not keep poisoning the live summary forever.
+        summary.pop("last_failure", None)
+        summary["failure_count"] = 0
+        summary["last_success"] = line
+        summary["status"] = "healthy"
+        summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False))
+    except Exception as log_exc:
+        logger.error("Failed to persist memory success log: %s", log_exc)
+
 # Where memory files live — resolved dynamically so profile overrides
 # (HERMES_HOME env var changes) are always respected.  The old module-level
 # constant was cached at import time and could go stale if a profile switch
@@ -230,39 +300,301 @@ class MemoryStore:
         if scan_error:
             return {"success": False, "error": scan_error}
 
-        with self._file_lock(self._path_for(target)):
-            # Re-read from disk under lock to pick up writes from other sessions
-            self._reload_target(target)
+        overflow_triggered = False
+        fallback_used = False
+        overflow_failed = False
+        overflow_ok = True  # default: overflow not needed or will succeed
+        entries_moved: List[str] = []
+        overflow_err = ""
+
+        try:
+            with self._file_lock(self._path_for(target)):
+                # Re-read from disk under lock to pick up writes from other sessions
+                self._reload_target(target)
+
+                entries = self._entries_for(target)
+                limit = self._char_limit(target)
+
+                # Reject exact duplicates
+                if content in entries:
+                    return self._success_response(target, "Entry already exists (no duplicate added).")
+
+                # Calculate what the new total would be
+                new_entries = entries + [content]
+                new_total = len(ENTRY_DELIMITER.join(new_entries))
+
+                current_chars = self._char_count(target)
+                current_pct = current_chars / limit
+                # Trigger overflow if: (a) over 90% full with space for new entry, or (b) over limit
+                should_overflow = (current_pct >= 0.90 and len(entries) > 1) or (new_total > limit and len(entries) > 1)
+                if should_overflow:
+                    overflow_ok, overflow_err, entries_moved = self._try_overflow_to_honcho(target)
+                    if overflow_ok:
+                        self._reload_target(target)
+                        entries = self._entries_for(target)
+                        new_entries = entries + [content]
+                        new_total = len(ENTRY_DELIMITER.join(new_entries))
+                        overflow_triggered = True
+                    else:
+                        overflow_failed = True
+                        _log_memory_failure(
+                            "overflow_to_honcho_failed",
+                            target,
+                            overflow_err,
+                            entries_moved=len(entries_moved),
+                            current_chars=current_chars,
+                            limit=limit,
+                        )
+                        fallback_ok = self._overflow_to_local_fallback(target, entries_moved, overflow_err)
+                        if fallback_ok:
+                            fallback_used = True
+                            overflow_triggered = True
+                            self._reload_target(target)
+                            entries = self._entries_for(target)
+                            new_entries = entries + [content]
+                            new_total = len(ENTRY_DELIMITER.join(new_entries))
+
+                if new_total > limit:
+                    current = self._char_count(target)
+                    return {
+                        "success": False,
+                        "error": (
+                            f"Memory at {current:,}/{limit:,} chars. "
+                            f"Adding this entry ({len(content)} chars) would exceed the limit. "
+                            f"Replace or remove existing entries first."
+                        ),
+                        "current_entries": entries,
+                        "usage": f"{current:,}/{limit:,}",
+                        "overflow_triggered": overflow_triggered,
+                        "overflow_failed": overflow_failed,
+                    }
+
+                entries.append(content)
+                self._set_entries(target, entries)
+                self.save_to_disk(target)
+
+            result = self._success_response(target, "Entry added.")
+            if overflow_triggered:
+                result["overflow_triggered"] = True
+            if not overflow_ok and fallback_used:
+                result["overflow_fallback"] = True
+                result["overflow_warning"] = "Honcho unavailable; entries saved to local fallback storage."
+            _log_memory_success(
+                "memory_add_success",
+                target,
+                overflow_triggered=overflow_triggered,
+                fallback_used=fallback_used,
+            )
+            return result
+        except Exception as e:
+            _log_memory_failure(
+                "memory_add_exception",
+                target,
+                str(e),
+                content_chars=len(content),
+                overflow_triggered=overflow_triggered,
+                overflow_failed=overflow_failed,
+                fallback_used=fallback_used,
+            )
+            logger.exception("Memory add failed for %s", target)
+            return {"success": False, "error": f"Critical memory add failure: {e}"}
+
+    def _try_overflow_to_honcho(self, target: str) -> (bool, str, list):
+        """Move oldest entries to Honcho until file is at or below 50% capacity.
+        Returns (True, "") on success, (False, error_message) on failure."""
+        try:
+            import requests
 
             entries = self._entries_for(target)
+            if len(entries) <= 1:
+                return False, "Not enough entries to overflow (keep at least one)", []
+
             limit = self._char_limit(target)
+            target_chars = int(limit * 0.50)  # Trim to 50%
+            current_chars = self._char_count(target)
 
-            # Reject exact duplicates
-            if content in entries:
-                return self._success_response(target, "Entry already exists (no duplicate added).")
+            if current_chars <= target_chars:
+                return False, "Already under target capacity", []
 
-            # Calculate what the new total would be
-            new_entries = entries + [content]
-            new_total = len(ENTRY_DELIMITER.join(new_entries))
+            # Figure out how many oldest entries to remove to reach 50%
+            entries_to_move = []
+            remaining = list(entries)
+            moved_chars = 0
 
-            if new_total > limit:
-                current = self._char_count(target)
-                return {
-                    "success": False,
-                    "error": (
-                        f"Memory at {current:,}/{limit:,} chars. "
-                        f"Adding this entry ({len(content)} chars) would exceed the limit. "
-                        f"Replace or remove existing entries first."
-                    ),
-                    "current_entries": entries,
-                    "usage": f"{current:,}/{limit:,}",
+            while len(remaining) > 1:
+                test_total = len(ENTRY_DELIMITER.join(remaining))
+                if test_total <= target_chars:
+                    break
+                # Move the oldest (first) entry
+                moved = remaining.pop(0)
+                entries_to_move.append(moved)
+                moved_chars += len(moved)
+
+            if not entries_to_move:
+                return False, "No entries selected to move", []
+
+            # Honcho config
+            honcho_url = os.environ.get("HONCHO_API_URL", "http://localhost:8001")
+            workspace_id = "memory_overflow"
+            session_id = f"overflow_{target}"
+            peer_id = "hermes_memory"
+
+            # Ensure session exists (idempotent)
+            requests.post(
+                f"{honcho_url}/v3/workspaces/{workspace_id}/sessions",
+                json={"id": session_id},
+                timeout=5,
+            )
+
+            # Store all overflow entries as messages in one batch
+            messages = [
+                {
+                    "role": "user",
+                    "peer_id": peer_id,
+                    "content": f"[MEMORY.{target.upper()}.md overflow] {entry}",
                 }
+                for entry in entries_to_move
+            ]
 
-            entries.append(content)
-            self._set_entries(target, entries)
-            self.save_to_disk(target)
+            r = requests.post(
+                f"{honcho_url}/v3/workspaces/{workspace_id}/sessions/{session_id}/messages",
+                json={"messages": messages},
+                timeout=30,
+            )
 
-        return self._success_response(target, "Entry added.")
+            if r.status_code in (200, 201):
+                # Update entries and save
+                self._set_entries(target, remaining)
+                self.save_to_disk(target)
+
+                # Log the overflow
+                from datetime import datetime
+                now = datetime.now()
+                log_path = get_hermes_home() / "logs" / "overflow.log"
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(log_path, 'a') as f:
+                    f.write(f"{now.strftime('%Y-%m-%d %H:%M:%S')} | {target.upper()}.md | moved {len(entries_to_move)} entries ({moved_chars} chars) to Honcho — trimmed to 50%\n")
+
+                # Update overflow summary
+                summary_path = get_hermes_home() / "logs" / "overflow_summary.json"
+                try:
+                    summary = {}
+                    if summary_path.exists():
+                        summary = json.loads(summary_path.read_text())
+                    summary["total_overflows"] = summary.get("total_overflows", 0) + 1
+                    summary["entries_moved"] = summary.get("entries_moved", 0) + len(entries_to_move)
+                    summary["last_overflow"] = {
+                        "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
+                        "target": f"{target.upper()}.md",
+                        "entries": len(entries_to_move),
+                        "bytes": moved_chars,
+                        "dataset": f"memory_overflow_{target}",
+                    }
+                    summary_path.write_text(json.dumps(summary, indent=2))
+                except Exception:
+                    pass  # Non-critical — don't fail overflow for summary update
+
+                return True, "", entries_to_move
+            else:
+                error_msg = f"HTTP {r.status_code}: {r.text[:200]}"
+                from datetime import datetime
+                failure_path = get_hermes_home() / "logs" / "overflow_failures.log"
+                failure_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(failure_path, 'a') as f:
+                    f.write(f"{datetime.now().isoformat()} | {target.upper()}.md | {error_msg}\n")
+                return False, error_msg, []
+
+        except Exception as e:
+            error_msg = str(e)
+            try:
+                from datetime import datetime
+                failure_path = get_hermes_home() / "logs" / "overflow_failures.log"
+                failure_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(failure_path, 'a') as f:
+                    f.write(f"{datetime.now().isoformat()} | {target.upper()}.md | {error_msg}\n")
+            except Exception as e:
+
+                logger.debug(f"_overflow_to_local_fallback error: {e}")
+
+                pass
+
+            return False, error_msg, []
+
+    def _overflow_to_local_fallback(self, target: str, entries_moved: List[str], honcho_error: str) -> bool:
+        """Write overflow entries to a local JSONL file as emergency backup.
+        Returns True if write succeeded."""
+        try:
+            from datetime import datetime
+            fallback_dir = get_hermes_home() / "overflow_backup"
+            fallback_dir.mkdir(parents=True, exist_ok=True)
+            date_str = datetime.now().strftime("%Y-%m-%d")
+            fallback_path = fallback_dir / f"overflow_{date_str}.jsonl"
+            
+            record = {
+                "timestamp": datetime.now().isoformat(),
+                "target": target,
+                "entries": entries_moved,
+                "honcho_error": honcho_error,
+            }
+            with open(fallback_path, 'a') as f:
+                f.write(json.dumps(record) + "\n")
+            return True
+        except Exception as e:
+            try:
+                failure_path = get_hermes_home() / "logs" / "overflow_failures.log"
+                failure_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(failure_path, 'a') as f:
+                    f.write(f"{datetime.now().isoformat()} | {target.upper()}.md | Local fallback failed: {str(e)}\n")
+            except Exception as e:
+
+                logger.debug(f"_overflow_to_local_fallback error: {e}")
+
+                pass
+
+            return False
+
+    def sweep_overflow(self) -> Dict[str, Any]:
+        """Proactively check both memory files and overflow any that are >90%.
+        Can be called from cron or hooks without needing an add operation."""
+        results = {}
+        for target in ["memory", "user"]:
+            path = self._path_for(target)
+            if not path.exists():
+                results[target] = {"status": "skipped", "reason": "file not found"}
+                continue
+
+            with self._file_lock(path):
+                self._reload_target(target)
+                chars = self._char_count(target)
+                limit = self._char_limit(target)
+                pct = chars / limit
+
+                if pct < 0.90:
+                    results[target] = {"status": "ok", "pct": round(pct * 100, 1), "action": "none needed"}
+                    continue
+
+                overflow_ok, overflow_err, entries_moved = self._try_overflow_to_honcho(target)
+                if overflow_ok:
+                    self._reload_target(target)
+                    new_chars = self._char_count(target)
+                    new_pct = round(new_chars / limit * 100, 1)
+                    results[target] = {
+                        "status": "overflowed",
+                        "before_pct": round(pct * 100, 1),
+                        "after_pct": new_pct,
+                        "chars_freed": chars - new_chars,
+                    }
+                else:
+                    results[target] = {"status": "failed", "pct": round(pct * 100, 1), "error": overflow_err}
+                    # Try local fallback even though Honcho failed — preserves trimmed entries
+                    fallback_ok = self._overflow_to_local_fallback(target, entries_moved, overflow_err)
+                    if fallback_ok:
+                        results[target]["status"] = "overflowed_fallback"
+                        results[target]["fallback"] = True
+                    else:
+                        results[target]["status"] = "failed_no_fallback"
+
+        return results
 
     def replace(self, target: str, old_text: str, new_content: str) -> Dict[str, Any]:
         """Find entry containing old_text substring, replace it with new_content."""
@@ -481,7 +813,12 @@ def memory_tool(
     if action == "add":
         if not content:
             return tool_error("Content is required for 'add' action.", success=False)
-        result = store.add(target, content)
+        try:
+            result = store.add(target, content)
+        except Exception as e:
+            _log_memory_failure("memory_tool_dispatch_exception", target, str(e), action=action)
+            logger.exception("memory_tool add dispatch failed for %s", target)
+            return tool_error(f"Critical memory dispatch failure: {e}", success=False)
 
     elif action == "replace":
         if not old_text:

@@ -1153,7 +1153,7 @@ def run_doctor(args):
         except Exception as _e:
             check_warn("Mem0 check failed", str(_e))
     else:
-        # Generic check for other memory providers (openviking, hindsight, etc.)
+        # Generic check for other memory providers (openviking,  etc.)
         try:
             from plugins.memory import load_memory_provider
             _provider = load_memory_provider(_active_memory_provider)

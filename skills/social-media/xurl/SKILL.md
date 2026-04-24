@@ -114,7 +114,6 @@ These steps must be performed by the user directly, NOT by the agent, because th
 After this, the agent can use any command below without further setup. OAuth 2.0 tokens auto-refresh.
 
 > **Common pitfall:** If you omit `--app my-app` from `xurl auth oauth2`, the OAuth token is saved to the built-in `default` app profile — which has no client-id or client-secret. Commands will fail with auth errors even though the OAuth flow appeared to succeed. If you hit this, re-run `xurl auth oauth2 --app my-app` and `xurl auth default my-app`.
-
 ---
 
 ## Quick Reference

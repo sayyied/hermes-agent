@@ -3610,7 +3610,9 @@ class GatewayRunner:
 
         if canonical == "restart":
             return await self._handle_restart_command(event)
-        
+
+        if canonical == "app":
+            return await self._handle_app_command(event)
         if canonical == "stop":
             return await self._handle_stop_command(event)
         
@@ -5209,7 +5211,20 @@ class GatewayRunner:
             lines.append("No active agents or running tasks.")
 
         return "\n".join(lines)
-    
+
+    async def _handle_app_command(self, event: MessageEvent) -> Optional[str]:
+        """Handle /app command - open Hermes Terminal Mini App."""
+        adapter = self.adapters.get(event.source.platform)
+        if adapter and hasattr(adapter, "send_mini_app_button"):
+            from gateway.platforms.telegram import TelegramAdapter
+            if isinstance(adapter, TelegramAdapter):
+                await adapter.send_mini_app_button(
+                    chat_id=event.source.chat_id,
+                    metadata={"thread_id": event.source.thread_id},
+                )
+                return None  # Already sent via the button message
+        # Fallback for non-Telegram platforms
+        return "Hermes Terminal is a Telegram Mini App. Use it in Telegram."
     async def _handle_stop_command(self, event: MessageEvent) -> str:
         """Handle /stop command - interrupt a running agent.
 

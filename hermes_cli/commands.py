@@ -147,6 +147,8 @@ COMMAND_REGISTRY: list[CommandDef] = [
                subcommands=("connect", "disconnect", "status")),
     CommandDef("plugins", "List installed plugins and their status",
                "Tools & Skills", cli_only=True),
+    CommandDef("xurl", "Post, search, and interact with X/Twitter via xurl CLI",
+               "Tools & Skills", args_hint="[your request]"),
 
     # Info
     CommandDef("commands", "Browse all commands and skills (paginated)", "Info",
@@ -168,6 +170,8 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("update", "Update Hermes Agent to the latest version", "Info",
                gateway_only=True),
     CommandDef("debug", "Upload debug report (system info + logs) and get shareable links", "Info"),
+    CommandDef("app", "Open Hermes Terminal Mini App", "Info",
+               gateway_only=True),
 
     # Exit
     CommandDef("quit", "Exit the CLI", "Exit",
