@@ -191,6 +191,69 @@ class TestManagerCacheOps:
         assert s1_info["message_count"] == 1
 
 
+class TestSaveMessagesSemantics:
+    def _make_manager(self, save_messages: bool):
+        config = SimpleNamespace(
+            write_frequency="turn",
+            save_messages=save_messages,
+            dialectic_reasoning_level="low",
+            dialectic_dynamic=True,
+            dialectic_max_chars=600,
+            observation_mode="directional",
+            user_observe_me=True,
+            user_observe_others=True,
+            ai_observe_me=True,
+            ai_observe_others=True,
+            message_max_chars=25000,
+            dialectic_max_input_chars=10000,
+        )
+        return HonchoSessionManager(config=config)
+
+    def test_save_messages_disabled_flush_marks_unsynced_as_skipped(self):
+        mgr = self._make_manager(save_messages=False)
+        session = HonchoSession(
+            key="telegram:123",
+            user_peer_id="user-telegram-123",
+            assistant_peer_id="hermes",
+            honcho_session_id="telegram-123",
+            messages=[{"role": "user", "content": "hello", "_synced": False}],
+        )
+        mgr._cache[session.key] = session
+        mgr._get_or_create_peer = MagicMock(side_effect=AssertionError("should not fetch peers"))
+
+        assert mgr._flush_session(session) is True
+        assert session.messages[0]["_synced"] is True
+
+    def test_save_messages_disabled_save_does_not_increment_or_flush(self):
+        mgr = self._make_manager(save_messages=False)
+        session = HonchoSession(
+            key="telegram:123",
+            user_peer_id="user-telegram-123",
+            assistant_peer_id="hermes",
+            honcho_session_id="telegram-123",
+        )
+        mgr._flush_session = MagicMock(side_effect=AssertionError("should not flush"))
+
+        mgr.save(session)
+
+        assert mgr._turn_counter == 0
+        mgr._flush_session.assert_not_called()
+
+    def test_save_messages_disabled_seed_ai_identity_returns_false_without_write(self):
+        mgr = self._make_manager(save_messages=False)
+        session = HonchoSession(
+            key="telegram:123",
+            user_peer_id="user-telegram-123",
+            assistant_peer_id="hermes",
+            honcho_session_id="telegram-123",
+        )
+        mgr._cache[session.key] = session
+        mgr._sessions_cache[session.honcho_session_id] = MagicMock()
+        mgr._get_or_create_peer = MagicMock(side_effect=AssertionError("should not fetch peers"))
+
+        assert mgr.seed_ai_identity(session.key, "I am Hermes") is False
+
+
 class TestPeerLookupHelpers:
     def _make_cached_manager(self):
         mgr = HonchoSessionManager()

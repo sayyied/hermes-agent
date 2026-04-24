@@ -20,6 +20,7 @@ import logging
 import os
 import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Any
@@ -239,20 +240,19 @@ def run_evolution_batch(
                 env["PYTHONPATH"] = str(GEPA_REPO)
 
                 # Run GEPA evolution from the self-evolution repo
+                eval_source = "sessiondb" if candidate.get("existing_skill") else "synthetic"
                 cmd = [
                     sys.executable, "-m", "evolution.skills.evolve_skill",
                     "--skill", skill_name,
                     "--iterations", str(iterations),
-                    "--eval-source", "synthetic",
+                    "--eval-source", eval_source,
                     "--optimizer-model", optimizer_model,
                     "--eval-model", eval_model,
+                    "--runtime-mode", "hermes",
                     "--hermes-repo", str(HERMES_AGENT),
                 ]
 
-                # If existing skill, use sessiondb data too
-                if candidate.get("existing_skill"):
-                    cmd.extend(["--eval-source", "auto"])
-
+                run_started_ts = time.time()
                 result = subprocess.run(
                     cmd,
                     capture_output=True,
@@ -263,14 +263,71 @@ def run_evolution_batch(
                 )
 
                 if result.returncode == 0:
-                    results["results"].append({
-                        "skill": skill_name,
-                        "entry_id": entry_id,
-                        "status": "evolved",
-                        "output": result.stdout[-2000:],  # Last 2K chars
-                    })
-                    # Mark as completed
-                    _update_queue_status(entry_id, "completed")
+                    # GEPA may exit 0 even when the evolved skill fails validation,
+                    # or when it produces an unchanged artifact.
+                    output_base = GEPA_REPO / "output" / skill_name
+                    valid_dirs = []
+                    latest = None
+                    if output_base.exists():
+                        valid_dirs = [
+                            d for d in output_base.iterdir()
+                            if d.is_dir()
+                            and (d / "evolved_skill.md").exists()
+                            and (d / "baseline_skill.md").exists()
+                            and d.stat().st_mtime >= (run_started_ts - 2)
+                        ]
+                        valid_dirs.sort(key=lambda d: d.stat().st_mtime, reverse=True)
+                        if valid_dirs:
+                            latest = valid_dirs[0]
+
+                    failed_constraints = "FAILED constraints" in (result.stdout or "") or not valid_dirs
+                    unchanged_output = (
+                        "not a genuine" in (result.stdout or "")
+                        or "unchanged variant" in (result.stdout or "")
+                        or "exported skill text is unchanged" in (result.stdout or "")
+                    )
+                    if latest is not None:
+                        try:
+                            unchanged_output = unchanged_output or (
+                                (latest / "evolved_skill.md").read_text() == (latest / "baseline_skill.md").read_text()
+                            )
+                        except Exception:
+                            pass
+
+                    if failed_constraints and not unchanged_output:
+                        results["results"].append({
+                            "skill": skill_name,
+                            "entry_id": entry_id,
+                            "status": "failed_constraints",
+                            "output": result.stdout[-2000:],
+                        })
+                        _update_queue_status(entry_id, "failed")
+                        logger.info(f"GEPA produced no deployable evolved skill for {skill_name}; marking as failed_constraints")
+                    elif unchanged_output:
+                        results["results"].append({
+                            "skill": skill_name,
+                            "entry_id": entry_id,
+                            "status": "unchanged",
+                            "output": result.stdout[-2000:],
+                        })
+                        _update_queue_status(entry_id, "failed")
+                        logger.info(f"GEPA output for {skill_name} was unchanged; skipping deploy and marking as unchanged")
+                    else:
+                        results["results"].append({
+                            "skill": skill_name,
+                            "entry_id": entry_id,
+                            "status": "evolved",
+                            "output": result.stdout[-2000:],  # Last 2K chars
+                        })
+                        # Mark as completed
+                        _update_queue_status(entry_id, "completed")
+
+                        # Deploy evolved skill immediately, but only from a valid successful output dir
+                        deploy_result = deploy_evolved_skill(skill_name, latest)
+                        if deploy_result.get("success"):
+                            logger.info(f"Deployed evolved skill '{skill_name}' to {deploy_result['profiles_deployed']}")
+                        else:
+                            logger.warning(f"Deploy failed for {skill_name}: {deploy_result.get('error')}")
                 else:
                     # Combine stderr + stdout for full error context
                     # (Rich console errors go to stdout, not stderr)
@@ -346,6 +403,48 @@ def get_evolution_stats() -> Dict[str, Any]:
         "batches_run": batch_results,
         "queue_dir": str(EVOLUTION_QUEUE),
         "results_dir": str(EVOLUTION_RESULTS),
+    }
+
+
+def deploy_evolved_skill(skill_name: str, source_output_dir: Path) -> Dict[str, Any]:
+    """Deploy evolved skill from GEPA output to central and all profile skills dirs.
+
+    Args:
+        skill_name: Name of the skill.
+        source_output_dir: Path to the GEPA output directory (contains evolved_skill.md).
+
+    Returns:
+        Deployment result dict.
+    """
+    _ensure_dirs()
+
+    evolved_md = source_output_dir / "evolved_skill.md"
+    if not evolved_md.exists():
+        return {"success": False, "error": f"evolved_skill.md not found in {source_output_dir}"}
+
+    evolved_content = evolved_md.read_text()
+
+    # Deploy to central skills directory first
+    central_skill_dir = HERMES_ROOT / "skills" / skill_name
+    central_skill_dir.mkdir(parents=True, exist_ok=True)
+    (central_skill_dir / "SKILL.md").write_text(evolved_content)
+    logger.info(f"Deployed evolved skill to central: {central_skill_dir / 'SKILL.md'}")
+
+    # Deploy to all known profile skill directories
+    profiles_root = HERMES_ROOT / "profiles"
+    deployed_profiles = []
+    for profile in ["sayeeda", "ada", "makeda", "amara", "lakshmi", "shifa", "adila"]:
+        profile_skill_dir = profiles_root / profile / "skills" / skill_name
+        profile_skill_dir.mkdir(parents=True, exist_ok=True)
+        (profile_skill_dir / "SKILL.md").write_text(evolved_content)
+        deployed_profiles.append(profile)
+        logger.info(f"Deployed evolved skill to profile: {profile}")
+
+    return {
+        "success": True,
+        "skill": skill_name,
+        "central": str(central_skill_dir),
+        "profiles_deployed": deployed_profiles,
     }
 
 

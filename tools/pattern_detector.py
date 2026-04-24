@@ -17,9 +17,11 @@ from pathlib import Path
 from typing import Dict, List, Optional, Any
 from dataclasses import dataclass, asdict
 
+from hermes_constants import get_hermes_home
+
 logger = logging.getLogger(__name__)
 
-HERMES_HOME = Path.home() / ".hermes"
+HERMES_HOME = get_hermes_home()
 REFLECTIONS_DIR = HERMES_HOME / "learning" / "reflections"
 PATTERNS_FILE = HERMES_HOME / "learning" / "detected_patterns.json"
 

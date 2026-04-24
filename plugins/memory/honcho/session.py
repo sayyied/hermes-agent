@@ -98,6 +98,7 @@ class HonchoSessionManager:
         # Write frequency state
         write_frequency = (config.write_frequency if config else "async")
         self._write_frequency = write_frequency
+        self._save_messages: bool = (config.save_messages if config else True)
         self._turn_counter: int = 0
 
         # Prefetch caches: session_key → last result (consumed once per turn)
@@ -323,6 +324,19 @@ class HonchoSessionManager:
 
     def _flush_session(self, session: HonchoSession) -> bool:
         """Internal: write unsynced messages to Honcho synchronously."""
+        if not self._save_messages:
+            unsynced_messages = [m for m in session.messages if not m.get("_synced")]
+            for msg in unsynced_messages:
+                msg["_synced"] = True
+            if unsynced_messages:
+                logger.info(
+                    "Honcho saveMessages disabled; skipped syncing %d messages for %s",
+                    len(unsynced_messages),
+                    session.key,
+                )
+                self._cache[session.key] = session
+            return True
+
         if not session.messages:
             return True
 
@@ -406,6 +420,10 @@ class HonchoSessionManager:
           "session" — defer until flush_session() is called explicitly
           N (int)   — flush every N turns
         """
+        if not self._save_messages:
+            logger.debug("Honcho saveMessages disabled; save() becomes a no-op for %s", session.key)
+            return
+
         self._turn_counter += 1
         wf = self._write_frequency
 
@@ -1192,6 +1210,10 @@ class HonchoSessionManager:
         Returns:
             True on success, False on failure.
         """
+        if not self._save_messages:
+            logger.info("Honcho saveMessages disabled; skipping AI identity seed for %s", session_key)
+            return False
+
         if not content or not content.strip():
             return False
 

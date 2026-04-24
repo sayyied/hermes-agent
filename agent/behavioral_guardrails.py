@@ -311,6 +311,28 @@ class BehavioralGuardrails:
         self._check_count = 0
         self._violation_count = 0
     
+    def _load_rules_from_memory_sync(self) -> int:
+        """Synchronously load custom guardrail rules from MemoryStore."""
+        try:
+            from tools.memory_tool import MemoryStore
+
+            store = MemoryStore()
+            store.load_from_disk()
+
+            new_rules = []
+            for entry in store.memory_entries:
+                rule = self._parse_rule_from_memory(entry)
+                if rule:
+                    new_rules.append(rule)
+
+            self._custom_rules = new_rules
+            self._rules_loaded = True
+            logger.debug(f"Synchronously loaded {len(new_rules)} custom guardrail rules from memory")
+            return len(new_rules)
+        except Exception as e:
+            logger.warning(f"Failed to synchronously load guardrail rules from memory: {e}")
+            return 0
+
     async def load_rules_from_memory(self) -> int:
         """Load custom rules from memory store.
         
@@ -408,9 +430,7 @@ class BehavioralGuardrails:
             GuardrailCheckResult with violations and corrections
         """
         if force_reload or not self._rules_loaded:
-            # Async load_rules_from_memory should be called separately
-            # For sync check, use cached rules
-            pass
+            self._load_rules_from_memory_sync()
         
         self._check_count += 1
         violations = []

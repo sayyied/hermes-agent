@@ -186,14 +186,18 @@ async def on_conversation_complete(
         
         # Run reflection (async) with correct signature
         skill_index = _build_skill_index()
-        reflection = await engine.reflect_on_task(
-            user_message=user_message,
-            final_response=final_response,
-            tool_calls=tool_calls,
-            success=completed,
-            error_message=error_message,
-            skill_index=skill_index
-        )
+        try:
+            reflection = await engine.reflect_on_task(
+                user_message=user_message,
+                final_response=final_response,
+                tool_calls=tool_calls,
+                success=completed,
+                error_message=error_message,
+                skill_index=skill_index
+            )
+        except Exception as e:
+            logger.warning(f"Reflection failed after trigger: {e}")
+            return
         
         if reflection and reflection.skill_candidate:
             # Notify about skill candidate
@@ -247,7 +251,7 @@ async def on_conversation_complete(
                     )
             
     except Exception as e:
-        logger.debug(f"Learning hook failed: {e}")
+        logger.warning(f"Learning hook failed: {e}")
 
 
 def on_response_generate(

@@ -4,15 +4,27 @@ Triggers after task completion to analyze what went wrong, what worked,
 and whether this workflow should become a skill.
 
 Uses auxiliary client (cheap models) for analysis to minimize cost.
-Stores reflections in Cognee with AGENT_LEARNING memory type.
+Stores reflections in Honcho (PostgreSQL) with AGENT_LEARNING workspace.
 """
 
 import json
 import logging
 from typing import Dict, Any, List, Optional
-from datetime import datetime
+from datetime import datetime, timezone
+from pathlib import Path
+
+from hermes_cli.config import get_hermes_home, load_config
 
 logger = logging.getLogger(__name__)
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _reflection_health_path() -> Path:
+    return Path(get_hermes_home()) / "logs" / "reflection_health.json"
+
 
 # Import existing infrastructure
 try:
@@ -110,12 +122,15 @@ class ReflectionEngine:
         self,
         min_iterations: int = 5,
         max_reflection_tokens: int = 1500,  # Increased for Gemini reasoning + JSON output
-        store_in_cognee: bool = True
+        store_reflections: bool = True,
+        auxiliary_task: str = "reflection_analysis",
     ):
         self.min_iterations = min_iterations
         self.max_reflection_tokens = max_reflection_tokens
-        self.store_in_cognee = store_in_cognee
+        self.store_reflections = store_reflections
+        self.auxiliary_task = auxiliary_task
         self._reflection_count = 0
+        self._health_path = _reflection_health_path()
     
     def should_reflect(
         self,
@@ -143,6 +158,62 @@ class ReflectionEngine:
         
         return False
     
+    def _write_health_event(self, event: str, **extra: Any) -> None:
+        """Persist reflection health counters for monitors and starvation detection."""
+        try:
+            self._health_path.parent.mkdir(parents=True, exist_ok=True)
+            if self._health_path.exists():
+                state = json.loads(self._health_path.read_text())
+                if not isinstance(state, dict):
+                    state = {}
+            else:
+                state = {}
+        except Exception:
+            state = {}
+
+        now = _utc_now_iso()
+        state.setdefault("attempts_total", 0)
+        state.setdefault("successes_total", 0)
+        state.setdefault("failures_total", 0)
+        state.setdefault("store_honcho_success_total", 0)
+        state.setdefault("store_honcho_failure_total", 0)
+        state.setdefault("store_file_success_total", 0)
+        state.setdefault("store_file_failure_total", 0)
+
+        if event == "attempt":
+            state["attempts_total"] += 1
+            state["last_attempt_at"] = now
+        elif event == "success":
+            state["successes_total"] += 1
+            state["last_success_at"] = now
+        elif event == "failure":
+            state["failures_total"] += 1
+            state["last_failure_at"] = now
+        elif event == "store_result":
+            honcho_ok = bool(extra.get("honcho_ok"))
+            file_ok = bool(extra.get("file_ok"))
+            state["last_store_at"] = now
+            state["last_store_honcho_ok"] = honcho_ok
+            state["last_store_file_ok"] = file_ok
+            if honcho_ok:
+                state["store_honcho_success_total"] += 1
+                state["last_store_honcho_success_at"] = now
+            else:
+                state["store_honcho_failure_total"] += 1
+            if file_ok:
+                state["store_file_success_total"] += 1
+                state["last_store_file_success_at"] = now
+            else:
+                state["store_file_failure_total"] += 1
+
+        if extra:
+            state.update({k: v for k, v in extra.items() if v is not None})
+
+        try:
+            self._health_path.write_text(json.dumps(state, indent=2))
+        except Exception as exc:
+            logger.debug(f"Reflection health write failed: {exc}")
+
     async def reflect_on_task(
         self,
         user_message: str,
@@ -180,14 +251,17 @@ class ReflectionEngine:
         )
         
         last_error = None
+        self._write_health_event(event="attempt")
         
         for attempt in range(max_retries):
             try:
-                # Call cheap auxiliary model — Haiku for clean JSON output
+                if async_call_llm is None or extract_content_or_reasoning is None:
+                    raise RuntimeError("auxiliary_client is unavailable for reflection analysis")
+
+                # Use task-based auxiliary routing so reflection can inherit config
+                # overrides and the provider auto-fallback chain.
                 response = await async_call_llm(
-                    task="reflection_analysis",
-                    provider="openrouter",
-                    model="google/gemini-2.5-flash-lite",
+                    task=self.auxiliary_task,
                     messages=[
                         {
                             "role": "system",
@@ -206,11 +280,17 @@ class ReflectionEngine:
                 # Parse structured reflection - will raise on invalid JSON
                 reflection = self._parse_reflection(content)
                 
-                # Store in Cognee if enabled
-                if self.store_in_cognee and reflection:
+                # Store reflection in Honcho if enabled
+                if self.store_reflections and reflection:
                     await self._store_reflection(reflection, user_message)
                 
                 self._reflection_count += 1
+                self._write_health_event(
+                    event="success",
+                    last_reflection_id=reflection.reflection_id,
+                    last_task_summary=reflection.task_summary[:200],
+                    last_error=None,
+                )
                 logger.debug(f"Generated reflection {reflection.reflection_id}")
                 
                 return reflection
@@ -223,6 +303,7 @@ class ReflectionEngine:
                 continue
         
         # All retries failed - raise the last error
+        self._write_health_event(event="failure", last_error=str(last_error)[:500] if last_error else "unknown")
         raise RuntimeError(f"Reflection failed after {max_retries} attempts: {last_error}")
     
     def _build_reflection_prompt(
@@ -408,6 +489,12 @@ RULES for skills_used:
             
             # Always store to file as backup (for backwards compatibility)
             file_stored = self._store_reflection_file(reflection)
+            self._write_health_event(
+                event="store_result",
+                honcho_ok=honcho_stored,
+                file_ok=file_stored,
+                last_store_reflection_id=reflection.reflection_id,
+            )
             
             return honcho_stored or file_stored
                 
@@ -494,7 +581,7 @@ RULES for skills_used:
         try:
             from pathlib import Path
             
-            learning_dir = Path.home() / ".hermes" / "learning" / "reflections"
+            learning_dir = Path(get_hermes_home()) / "learning" / "reflections"
             learning_dir.mkdir(parents=True, exist_ok=True)
             
             reflection_file = learning_dir / f"{reflection.reflection_id}.json"
@@ -512,7 +599,7 @@ RULES for skills_used:
         return {
             "reflection_count": self._reflection_count,
             "min_iterations": self.min_iterations,
-            "store_in_cognee": self.store_in_cognee
+            "store_reflections": self.store_reflections
         }
 
 
@@ -524,7 +611,14 @@ def get_reflection_engine() -> ReflectionEngine:
     """Get or create global reflection engine instance."""
     global _reflection_engine
     if _reflection_engine is None:
-        _reflection_engine = ReflectionEngine()
+        config = load_config()
+        learning_cfg = config.get("learning", {}) if isinstance(config, dict) else {}
+        _reflection_engine = ReflectionEngine(
+            min_iterations=int(learning_cfg.get("reflection_min_iterations", 5)),
+            max_reflection_tokens=int(learning_cfg.get("reflection_max_tokens", 1500)),
+            store_reflections=bool(learning_cfg.get("auto_reflect", True)),
+            auxiliary_task="reflection_analysis",
+        )
     return _reflection_engine
 
 
