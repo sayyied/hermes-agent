@@ -100,8 +100,13 @@ class ToolMetricsTracker:
         # Update metrics
         self._update_metrics(call)
         
-        # Store to Honcho periodically
-        if len(self.recent_calls) % 10 == 0:
+        # Store to Honcho periodically, but avoid flooding the deriver queue.
+        # Default every 100 calls; set HERMES_TOOL_METRICS_HONCHO_INTERVAL=0 to disable.
+        try:
+            honcho_interval = int(os.environ.get("HERMES_TOOL_METRICS_HONCHO_INTERVAL", "100"))
+        except ValueError:
+            honcho_interval = 100
+        if honcho_interval > 0 and len(self.recent_calls) % honcho_interval == 0:
             self._store_to_honcho()
     
     def _update_metrics(self, call: ToolCall):

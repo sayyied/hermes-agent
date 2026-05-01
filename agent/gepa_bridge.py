@@ -280,13 +280,21 @@ def run_evolution_batch(
                         if valid_dirs:
                             latest = valid_dirs[0]
 
-                    failed_constraints = "FAILED constraints" in (result.stdout or "") or not valid_dirs
+                    not_improved_output = (
+                        "did not produce a deployable" in (result.stdout or "")
+                        or "evolved_REJECTED" in (result.stdout or "")
+                        or "no evolved_skill.md was emitted" in (result.stdout or "")
+                    )
+                    failed_constraints = "FAILED constraints" in (result.stdout or "") or (not valid_dirs and not not_improved_output)
                     unchanged_output = (
                         "not a genuine" in (result.stdout or "")
                         or "unchanged variant" in (result.stdout or "")
                         or "exported skill text is unchanged" in (result.stdout or "")
                     )
+                    deployable_output = False
+                    deploy_rejection_reason = "no deployable output directory"
                     if latest is not None:
+                        deployable_output, deploy_rejection_reason = _is_deployable_output_dir(latest)
                         try:
                             unchanged_output = unchanged_output or (
                                 (latest / "evolved_skill.md").read_text() == (latest / "baseline_skill.md").read_text()
@@ -312,6 +320,16 @@ def run_evolution_batch(
                         })
                         _update_queue_status(entry_id, "failed")
                         logger.info(f"GEPA output for {skill_name} was unchanged; skipping deploy and marking as unchanged")
+                    elif not_improved_output or not deployable_output:
+                        results["results"].append({
+                            "skill": skill_name,
+                            "entry_id": entry_id,
+                            "status": "not_improved",
+                            "reason": deploy_rejection_reason,
+                            "output": result.stdout[-2000:],
+                        })
+                        _update_queue_status(entry_id, "failed")
+                        logger.info(f"GEPA output for {skill_name} was not deployable: {deploy_rejection_reason}")
                     else:
                         results["results"].append({
                             "skill": skill_name,
@@ -379,6 +397,42 @@ def run_evolution_batch(
     return results
 
 
+def _is_deployable_output_dir(output_dir: Path) -> tuple[bool, str]:
+    """Validate the self-evolution deploy contract for an output directory."""
+    if output_dir is None:
+        return False, "missing output directory"
+    evolved_md = output_dir / "evolved_skill.md"
+    baseline_md = output_dir / "baseline_skill.md"
+    metrics_path = output_dir / "metrics.json"
+    if not evolved_md.exists() or not baseline_md.exists():
+        return False, "missing deployable evolved_skill.md/baseline_skill.md pair"
+    try:
+        if evolved_md.read_text() == baseline_md.read_text():
+            return False, "evolved skill is byte-for-byte unchanged"
+    except Exception as exc:
+        return False, f"could not compare artifacts: {exc}"
+    if not metrics_path.exists():
+        return False, "missing metrics.json"
+    try:
+        metrics = json.loads(metrics_path.read_text())
+    except Exception as exc:
+        return False, f"invalid metrics.json: {exc}"
+    if not metrics.get("constraints_passed"):
+        return False, "constraints did not pass"
+    if metrics.get("deployable") is False:
+        return False, metrics.get("rejection_reason") or "metrics marked candidate non-deployable"
+    improvement = metrics.get("improvement")
+    min_improvement = metrics.get("min_deployable_improvement", 0.0)
+    if improvement is None:
+        return False, "metrics missing adjusted improvement"
+    try:
+        if float(improvement) < float(min_improvement):
+            return False, f"improvement {float(improvement):+.3f} below threshold {float(min_improvement):+.3f}"
+    except Exception as exc:
+        return False, f"invalid improvement metrics: {exc}"
+    return True, "deployable"
+
+
 def _update_queue_status(entry_id: str, status: str):
     """Update the status of a queued entry."""
     queue_file = EVOLUTION_QUEUE / f"{entry_id}.json"
@@ -433,12 +487,18 @@ def deploy_evolved_skill(skill_name: str, source_output_dir: Path) -> Dict[str, 
     # Deploy to all known profile skill directories
     profiles_root = HERMES_ROOT / "profiles"
     deployed_profiles = []
-    for profile in ["sayeeda", "ada", "makeda", "amara", "lakshmi", "shifa", "adila"]:
-        profile_skill_dir = profiles_root / profile / "skills" / skill_name
+    profile_dirs = sorted(profiles_root.iterdir()) if profiles_root.exists() else []
+    for profile_dir in profile_dirs:
+        if not profile_dir.is_dir():
+            continue
+        if not (profile_dir / "config.yaml").exists():
+            logger.debug(f"Skipping non-profile directory during skill deploy: {profile_dir}")
+            continue
+        profile_skill_dir = profile_dir / "skills" / skill_name
         profile_skill_dir.mkdir(parents=True, exist_ok=True)
         (profile_skill_dir / "SKILL.md").write_text(evolved_content)
-        deployed_profiles.append(profile)
-        logger.info(f"Deployed evolved skill to profile: {profile}")
+        deployed_profiles.append(profile_dir.name)
+        logger.info(f"Deployed evolved skill to profile: {profile_dir.name}")
 
     return {
         "success": True,
