@@ -12490,7 +12490,9 @@ def _start_cron_ticker(stop_event: threading.Event, adapters=None, loop=None, in
             try:
                 from agent.curator import maybe_run_curator
                 maybe_run_curator(
-                    idle_for_seconds=float("inf"),
+                    # Gateway ticker idleness is unknown, not infinite. Keep
+                    # min_idle_hours meaningful until real activity metrics are wired.
+                    idle_for_seconds=None,
                     on_summary=lambda msg: logger.info("curator: %s", msg),
                 )
             except Exception as e:

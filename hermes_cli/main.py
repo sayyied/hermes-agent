@@ -10265,9 +10265,14 @@ Examples:
         cmd_chat(args)
         return
 
-    # Execute the command
+    # Execute the command. Many subcommands return process-style status codes;
+    # propagate them so refusal paths (for example, curator apply guardrails)
+    # are observable by scripts and automation instead of printing an error but
+    # exiting 0.
     if hasattr(args, "func"):
-        args.func(args)
+        result = args.func(args)
+        if isinstance(result, int):
+            raise SystemExit(result)
     else:
         parser.print_help()
 

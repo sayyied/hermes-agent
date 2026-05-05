@@ -969,7 +969,18 @@ DEFAULT_CONFIG = {
     #
     # See `hermes curator status` for the last run summary.
     "curator": {
-        "enabled": True,
+        # Fail closed. Curator must be explicitly enabled by the user after
+        # reviewing approval/allowlist settings; existing installs should not
+        # start background skill maintenance merely because defaults were merged.
+        "enabled": False,
+        "require_approval": True,
+        "allow_terminal": False,
+        "max_actions_per_run": 1,
+        "max_archives_per_run": 0,
+        "first_run_archive_block": True,
+        # Bound the forked review agent. Larger values are clamped by
+        # agent.curator.get_review_max_iterations().
+        "max_iterations": 30,
         # How long to wait between curator runs (hours).  Default: 7 days.
         "interval_hours": 24 * 7,
         # Only run when the agent has been idle at least this long (hours).
@@ -977,8 +988,11 @@ DEFAULT_CONFIG = {
         # Mark a skill as "stale" after this many days without use.
         "stale_after_days": 30,
         # Archive a skill (move to skills/.archive/) after this many days
-        # without use. Archived skills are recoverable — no auto-deletion.
-        "archive_after_days": 90,
+        # without use. Initial safe default blocks archives.
+        "archive_after_days": 9999,
+        "allowlist": [],
+        "denylist": [],
+        "protected_paths": [],
     },
 
     # Honcho AI-native memory -- reads ~/.honcho/config.json as single source of truth.
@@ -3278,9 +3292,9 @@ def migrate_config(interactive: bool = True, quiet: bool = False) -> Dict[str, A
                         "Use `hermes plugins enable <name>` to activate."
                     )
 
-    # ── Version 22 → 23: seed curator defaults + create logs/curator/ ──
-    # The curator (background skill maintenance) was added in PR #16049, but
-    # existing configs from before that PR (or before the April 2026
+    # ── Version 22 → 23: seed curator safe defaults + create logs/curator/ ──
+    # The curator (background skill maintenance) is high-impact, so migration
+    # seeds visibility and safe guardrails without enabling automatic runs.
     # unification under `auxiliary.curator`) never wrote the curator section
     # to disk. The runtime deep-merge in `load_config()` fills defaults at
     # read time, so the curator *functions*; but users can't see/edit the
@@ -3288,9 +3302,9 @@ def migrate_config(interactive: bool = True, quiet: bool = False) -> Dict[str, A
     # stable logs dir to point at until the first run mkdir's it.
     #
     # This migration:
-    #   1. Writes the `curator` top-level section to config.yaml (enabled,
-    #      interval_hours, min_idle_hours, stale_after_days, archive_after_days)
-    #      — only keys the user hasn't already overridden.
+    #   1. Writes the `curator` top-level section to config.yaml with fail-closed
+    #      defaults (`enabled: false`, approval required, terminal disabled,
+    #      action/archive caps) — only keys the user hasn't already overridden.
     #   2. Writes the `auxiliary.curator` aux-task slot (provider, model,
     #      base_url, api_key, timeout, extra_body) — canonical slot for
     #      routing the curator fork to a cheaper aux model.

@@ -21,6 +21,7 @@ Strict invariants:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -28,7 +29,7 @@ import tempfile
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional
 
 from hermes_constants import get_hermes_home
 from tools import skill_usage
@@ -40,6 +41,9 @@ DEFAULT_INTERVAL_HOURS = 24 * 7  # 7 days
 DEFAULT_MIN_IDLE_HOURS = 2
 DEFAULT_STALE_AFTER_DAYS = 30
 DEFAULT_ARCHIVE_AFTER_DAYS = 90
+CURATOR_REVIEW_MAX_ITERATIONS = 30
+CURATOR_DEFAULT_ENABLED = False
+
 
 
 # ---------------------------------------------------------------------------
@@ -127,9 +131,30 @@ def _load_config() -> Dict[str, Any]:
 
 
 def is_enabled() -> bool:
-    """Default ON when no config says otherwise."""
-    cfg = _load_config()
-    return bool(cfg.get("enabled", True))
+    """Fail closed unless config explicitly enables Curator.
+
+    Older Curator builds defaulted to enabled when ``curator.enabled`` was
+    missing. That is unsafe for profile homes and customized installations, so
+    the scheduler now requires an explicit ``curator.enabled: true`` and honors
+    ``HERMES_CURATOR_ENABLED=0`` as a global kill switch.
+    """
+    if str(os.environ.get("HERMES_CURATOR_ENABLED", "")).strip().lower() in {"0", "false", "no", "off"}:
+        return False
+    snap = _read_raw_config_snapshot()
+    raw_curator = snap.get("raw_curator") if isinstance(snap.get("raw_curator"), dict) else {}
+    return _coerce_bool(raw_curator, "enabled", CURATOR_DEFAULT_ENABLED, fail_closed_default=False)
+
+
+def get_review_max_iterations() -> int:
+    """Configurable but bounded review-agent iteration cap."""
+    snap = _read_raw_config_snapshot()
+    raw_curator = snap.get("raw_curator") if isinstance(snap.get("raw_curator"), dict) else {}
+    try:
+        raw = raw_curator.get("max_iterations", CURATOR_REVIEW_MAX_ITERATIONS)
+        value = int(raw)
+    except (TypeError, ValueError):
+        return CURATOR_REVIEW_MAX_ITERATIONS
+    return max(1, min(value, CURATOR_REVIEW_MAX_ITERATIONS))
 
 
 def get_interval_hours() -> int:
@@ -212,46 +237,950 @@ def should_run_now(now: Optional[datetime] = None) -> bool:
 # ---------------------------------------------------------------------------
 
 def apply_automatic_transitions(now: Optional[datetime] = None) -> Dict[str, int]:
-    """Walk every agent-created skill and move active/stale/archived based on
-    the latest real activity timestamp. Pinned skills are never touched.
-    Returns a counter dict describing what changed."""
-    from tools import skill_usage as _u
+    """Legacy compatibility wrapper: compute lifecycle transitions only.
 
+    Phase 2 safety requires human approval before Curator writes. This function
+    therefore no longer mutates; it reports what an automatic pass would have
+    proposed and leaves writes to ``apply_approved_plan()``. Earlier hardening
+    kept an ``unsafe_auto_apply`` escape hatch for local developers, but a hidden
+    config-only write bypass is incompatible with the production rollout gates.
+    """
+    plan = generate_dry_run_plan(now=now)
+    raw_curator = _read_raw_config_snapshot().get("raw_curator")
+    return {
+        "marked_stale": 0,
+        "archived": 0,
+        "reactivated": 0,
+        "checked": len(plan.get("candidates") or []),
+        "skipped": len(plan.get("skipped_blocked_actions") or []),
+        "approval_required": len(plan.get("proposed_actions") or []),
+        "unsafe_auto_apply_ignored": int(
+            isinstance(raw_curator, dict)
+            and raw_curator.get("unsafe_auto_apply") is True
+        ),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Read-only audit mode — no state, usage, archive, or skill writes
+# ---------------------------------------------------------------------------
+
+PROTECTED_SKILL_NAMES = {
+    "hermes-upgrade-safe",
+    "two-way-memory-overflow-v2",
+    "integration-guardrails",
+    "thermal-mass-vault",
+    "behavioral-guardrails",
+    "self-evolution",
+    "seven-profiles",
+    "soul-md-design",
+    "code-verify-after-write",
+    "karpathy-guidelines",
+    "approval-hard-block",
+    "infra-guardrails",
+}
+
+PROTECTED_SKILL_PREFIXES = (
+    "als-",
+    "gepa-",
+    "honcho-",
+    "memory-",
+    "cron-",
+    "hermes-",
+    "profile-",
+    "integration-",
+    "thermal-",
+    "trading-bot-",
+    "polymarket-",
+    "hyperliquid-",
+    "dqn-",
+)
+
+PROTECTED_SKILL_PATH_PARTS = {
+    "rl-trading",
+}
+
+
+def _read_raw_config_snapshot() -> Dict[str, Any]:
+    """Read config.yaml directly so audit can report missing curator keys.
+
+    This is intentionally separate from ``_load_config()`` because the runtime
+    helper collapses missing config into defaults; the audit needs to expose
+    that default-enabled risk without mutating anything.
+    """
+    path = get_hermes_home() / "config.yaml"
+    snap: Dict[str, Any] = {
+        "path": str(path),
+        "exists": path.exists(),
+        "curator_block_present": False,
+        "enabled_key_present": False,
+        "raw_curator": {},
+        "parse_error": None,
+    }
+    if not path.exists():
+        return snap
+    try:
+        import yaml  # type: ignore
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except Exception as e:
+        snap["parse_error"] = str(e)
+        return snap
+    if not isinstance(data, dict):
+        return snap
+    cur = data.get("curator")
+    if isinstance(cur, dict):
+        snap["curator_block_present"] = True
+        snap["enabled_key_present"] = "enabled" in cur
+        snap["raw_curator"] = cur
+    return snap
+
+
+def _coerce_config_number(raw: Dict[str, Any], key: str, default: Any, cast) -> Any:
+    try:
+        return cast(raw.get(key, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def _iter_live_skill_markdown_paths() -> List[Path]:
+    base = get_hermes_home() / "skills"
+    if not base.exists():
+        return []
+    paths: List[Path] = []
+    for skill_md in base.rglob("SKILL.md"):
+        try:
+            rel = skill_md.relative_to(base)
+        except ValueError:
+            continue
+        parts = rel.parts
+        if parts and (parts[0].startswith(".") or parts[0] == "node_modules"):
+            continue
+        paths.append(skill_md)
+    return sorted(paths)
+
+
+def _skill_path_for_name(skill_name: str) -> Optional[str]:
+    try:
+        path = skill_usage._find_skill_dir(skill_name)  # type: ignore[attr-defined]
+    except Exception:
+        path = None
+    return str(path) if path is not None else None
+
+
+def _path_is_protected(skill_path: Optional[str], protected_paths: List[str]) -> bool:
+    if not skill_path:
+        return False
+    try:
+        path = Path(skill_path).expanduser().resolve(strict=False)
+    except OSError:
+        path = Path(skill_path).expanduser().absolute()
+    for raw in protected_paths:
+        try:
+            protected = Path(raw).expanduser().resolve(strict=False)
+        except OSError:
+            protected = Path(raw).expanduser().absolute()
+        if path == protected or protected in path.parents:
+            return True
+    return False
+
+
+def _protected_reasons(
+    skill_name: str,
+    skill_path: Optional[str],
+    policy: Optional[Dict[str, List[str]]] = None,
+) -> List[str]:
+    reasons: List[str] = []
+    if skill_name in PROTECTED_SKILL_NAMES:
+        reasons.append("protected-name")
+    for prefix in PROTECTED_SKILL_PREFIXES:
+        if skill_name.startswith(prefix):
+            reasons.append(f"protected-prefix:{prefix}")
+    if skill_path:
+        parts = set(Path(skill_path).parts)
+        for part in PROTECTED_SKILL_PATH_PARTS:
+            if part in parts:
+                reasons.append(f"protected-path-part:{part}")
+    if policy and _path_is_protected(skill_path, policy.get("protected_paths", [])):
+        reasons.append("protected-path-config")
+    return reasons
+
+
+def _project_lifecycle(
+    row: Dict[str, Any],
+    now: datetime,
+    stale_after_days: int,
+    archive_after_days: int,
+) -> Dict[str, Any]:
+    stale_cutoff = now - timedelta(days=stale_after_days)
+    archive_cutoff = now - timedelta(days=archive_after_days)
+    last_activity = _parse_iso(row.get("last_activity_at"))
+    anchor = last_activity or _parse_iso(row.get("created_at"))
+    if anchor is None:
+        return {
+            "anchor": None,
+            "projected_action": "unknown-no-anchor",
+            "days_until_stale": None,
+            "days_until_archive": None,
+        }
+    if anchor.tzinfo is None:
+        anchor = anchor.replace(tzinfo=timezone.utc)
+    days_until_stale = (anchor - stale_cutoff).total_seconds() / 86400.0
+    days_until_archive = (anchor - archive_cutoff).total_seconds() / 86400.0
+    state = row.get("state", skill_usage.STATE_ACTIVE)
+    if row.get("pinned"):
+        action = "none-pinned"
+    elif anchor <= archive_cutoff and state != skill_usage.STATE_ARCHIVED:
+        action = "would_archive"
+    elif anchor <= stale_cutoff and state == skill_usage.STATE_ACTIVE:
+        action = "would_mark_stale"
+    elif anchor > stale_cutoff and state == skill_usage.STATE_STALE:
+        action = "would_reactivate"
+    else:
+        action = "none"
+    return {
+        "anchor": anchor.isoformat(),
+        "projected_action": action,
+        "days_until_stale": round(days_until_stale, 2),
+        "days_until_archive": round(days_until_archive, 2),
+    }
+
+
+
+
+def _coerce_string_list(value: Any) -> List[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    if not isinstance(value, list):
+        return []
+    out: List[str] = []
+    for item in value:
+        if isinstance(item, str) and item.strip():
+            out.append(item.strip())
+    return out
+
+
+def _curator_policy(raw_curator: Optional[Dict[str, Any]] = None) -> Dict[str, List[str]]:
+    if raw_curator is None:
+        snap = _read_raw_config_snapshot()
+        raw_curator = snap.get("raw_curator") if isinstance(snap.get("raw_curator"), dict) else {}
+    return {
+        "allowlist": _coerce_string_list(raw_curator.get("allowlist")),
+        "denylist": _coerce_string_list(raw_curator.get("denylist")),
+        "protected_paths": _coerce_string_list(raw_curator.get("protected_paths")),
+    }
+
+
+
+def _coerce_bool(raw: Dict[str, Any], key: str, default: bool, *, fail_closed_default: Optional[bool] = None) -> bool:
+    """Parse bool-like config conservatively.
+
+    YAML booleans already arrive as bools. Strings can appear after hand edits or
+    env/template interpolation; do not rely on Python truthiness where
+    ``"false"`` would become True. Invalid values fall back to the safer value:
+    for permissive gates like ``allow_terminal`` that is False, for required
+    guards like ``require_approval`` that is True.
+    """
+    if key not in raw:
+        return default
+    value = raw.get(key)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"1", "true", "yes", "on"}:
+            return True
+        if normalized in {"0", "false", "no", "off"}:
+            return False
+    if isinstance(value, (int, float)) and value in {0, 1}:
+        return bool(value)
+    return default if fail_closed_default is None else fail_closed_default
+
+
+def _coerce_optional_int(raw: Dict[str, Any], key: str, default: Optional[int] = None) -> Optional[int]:
+    if key not in raw or raw.get(key) is None:
+        return default
+    try:
+        value = int(raw.get(key))
+    except (TypeError, ValueError):
+        return default
+    return max(0, value)
+
+
+def _curator_apply_limits(raw_curator: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    if raw_curator is None:
+        snap = _read_raw_config_snapshot()
+        raw_curator = snap.get("raw_curator") if isinstance(snap.get("raw_curator"), dict) else {}
+    max_actions = _coerce_optional_int(raw_curator, "max_actions_per_run", 1)
+    max_archives = _coerce_optional_int(raw_curator, "max_archives_per_run", 0)
+    return {
+        "require_approval": _coerce_bool(raw_curator, "require_approval", True, fail_closed_default=True),
+        "allow_terminal": _coerce_bool(raw_curator, "allow_terminal", False, fail_closed_default=False),
+        "max_actions_per_run": max_actions,
+        "max_archives_per_run": max_archives,
+        "first_run_archive_block": _coerce_bool(
+            raw_curator,
+            "first_run_archive_block",
+            max_archives == 0,
+            fail_closed_default=True,
+        ),
+    }
+
+
+def _apply_limits_metadata(limits: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "require_approval": limits.get("require_approval"),
+        "allow_terminal": limits.get("allow_terminal"),
+        "max_actions_per_run": limits.get("max_actions_per_run"),
+        "max_archives_per_run": limits.get("max_archives_per_run"),
+        "first_run_archive_block": limits.get("first_run_archive_block"),
+    }
+
+
+def _matches_policy(name: str, patterns: List[str]) -> bool:
+    import fnmatch
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
+
+
+def _is_protected_skill(name: str) -> tuple[bool, List[str]]:
+    path = _skill_path_for_name(name)
+    policy = _curator_policy()
+    reasons = _protected_reasons(name, path, policy)
+    return bool(reasons), reasons
+
+
+def _validate_action_allowed(skill_name: str, action: str) -> tuple[bool, str]:
+    """Final write barrier for Curator lifecycle actions."""
+    if action not in {"archive", "mark_stale", "reactivate"}:
+        return False, f"unsupported action: {action}"
+    if not skill_usage.is_agent_created(skill_name):
+        return False, "not agent-created"
+    row = next((r for r in skill_usage.agent_created_report() if r.get("name") == skill_name), None)
+    if not row:
+        return False, "skill not found"
+    if row.get("pinned"):
+        return False, "pinned"
+    policy = _curator_policy()
+    path = _skill_path_for_name(skill_name)
+    reasons = _protected_reasons(skill_name, path, policy)
+    if reasons:
+        return False, "protected: " + ", ".join(reasons)
+    if _matches_policy(skill_name, policy["denylist"]):
+        return False, "denylisted"
+    if not policy["allowlist"]:
+        return False, "no allowlist configured"
+    if not _matches_policy(skill_name, policy["allowlist"]):
+        return False, "not allowlisted"
+    return True, "allowed"
+
+
+def _projection_to_action(projected_action: str) -> Optional[str]:
+    return {
+        "would_archive": "archive",
+        "would_mark_stale": "mark_stale",
+        "would_reactivate": "reactivate",
+    }.get(projected_action)
+
+
+
+def _safe_plan_stamp(stamp: str) -> str:
+    return stamp.replace(":", "").replace("+", "Z").replace(".", "-")
+
+
+def _action_skill_name(action: Dict[str, Any]) -> str:
+    raw = action.get("skill", action.get("name", ""))
+    return str(raw or "")
+
+
+def _risk_for_action(action_name: str) -> str:
+    if action_name in {"archive", "remove_file", "delete"}:
+        return "high"
+    if action_name in {"patch", "write_file", "create"}:
+        return "medium"
+    return "low"
+
+
+def _action_id(plan_id: str, action_name: str, skill_name: str, path: Optional[str]) -> str:
+    raw = f"{plan_id}|{action_name}|{skill_name}|{path or ''}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _approval_action_from_plan_item(plan_id: str, item: Dict[str, Any]) -> Dict[str, Any]:
+    action_name = str(item.get("action") or "")
+    skill_name = _action_skill_name(item)
+    path = item.get("path")
+    risk = _risk_for_action(action_name)
+    reason = str(item.get("projected_action") or action_name or "proposed curator lifecycle action")
+    if action_name == "archive":
+        diff_preview = f"Would move skill '{skill_name}' from {path or '<unknown>'} into the recoverable .archive directory."
+        rollback = f"Run `hermes curator restore {skill_name}` or copy the archived skill directory back from skills/.archive/."
+    elif action_name == "mark_stale":
+        diff_preview = f"Would set skill '{skill_name}' lifecycle state from {item.get('state')} to stale in .usage.json."
+        rollback = f"Set '{skill_name}' state back to active with skill usage metadata or allow reactivation after use."
+    elif action_name == "reactivate":
+        diff_preview = f"Would set skill '{skill_name}' lifecycle state from {item.get('state')} to active in .usage.json."
+        rollback = f"Set '{skill_name}' state back to stale if the reactivation was undesired."
+    else:
+        diff_preview = f"Would apply curator action '{action_name}' to skill '{skill_name}'."
+        rollback = "Restore from the pre-apply backup before rerunning Curator."
+    out = {
+        **item,
+        "action_id": _action_id(plan_id, action_name, skill_name, str(path) if path else None),
+        "skill": skill_name,
+        "name": skill_name,
+        "reason": reason,
+        "risk": risk,
+        "diff_preview": diff_preview,
+        "rollback": rollback,
+        "approved": False,
+    }
+    return out
+
+
+def _render_approval_plan_markdown(plan: Dict[str, Any]) -> str:
+    counts = plan.get("counts") or {}
+    lines = [
+        "# Curator manual approval plan",
+        "",
+        f"- plan_id: `{plan.get('plan_id')}`",
+        f"- generated_at: `{plan.get('generated_at')}`",
+        f"- home: `{plan.get('home')}`",
+        f"- dry_run: `{plan.get('dry_run')}`",
+        f"- proposed_actions: {counts.get('proposed_actions', 0)}",
+        f"- mutable_candidates: {counts.get('mutable_candidates', 0)}",
+        "",
+        "## Proposed actions",
+        "",
+    ]
+    actions = plan.get("proposed_actions") or []
+    if not actions:
+        lines.append("No actions proposed.")
+    for action in actions:
+        lines.extend([
+            f"### {action.get('action_id')} — {action.get('action')} {action.get('skill')}",
+            "",
+            f"- risk: {action.get('risk')}",
+            f"- approved: {action.get('approved')}",
+            f"- path: `{action.get('path')}`",
+            f"- reason: {action.get('reason')}",
+            f"- diff_preview: {action.get('diff_preview')}",
+            f"- rollback: {action.get('rollback')}",
+            "",
+        ])
+    blocked = plan.get("skipped_blocked_actions") or []
+    if blocked:
+        lines.extend(["## Blocked actions", ""])
+        for item in blocked:
+            reasons = ", ".join(item.get("blocked_reasons") or [])
+            lines.append(f"- {item.get('action')} {item.get('name')}: {reasons}")
+    lines.extend([
+        "",
+        "## Apply instructions",
+        "",
+        "Edit PLAN.json only after review. For high-risk/archive actions set that action's `approved` field to true, then run:",
+        "",
+        "```bash",
+        "hermes curator apply --plan <PLAN.json> --action-id <action_id>",
+        "```",
+        "",
+        "Running apply with no action ids is a no-op.",
+    ])
+    return "\n".join(lines) + "\n"
+
+
+def write_approval_plan(plan: Optional[Dict[str, Any]] = None, output_dir: Optional[Path] = None) -> Path:
+    if plan is None:
+        plan = generate_dry_run_plan()
+    root = output_dir or (get_hermes_home() / "logs" / "curator")
+    stamp = _safe_plan_stamp(str(plan.get("generated_at") or datetime.now(timezone.utc).isoformat()))
+    plan_dir = root / stamp
+    suffix = 1
+    while plan_dir.exists():
+        suffix += 1
+        plan_dir = root / f"{stamp}-{suffix}"
+    plan_dir.mkdir(parents=True, exist_ok=False)
+    plan_json = plan_dir / "PLAN.json"
+    plan_md = plan_dir / "PLAN.md"
+    plan_json.write_text(json.dumps(plan, indent=2, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
+    plan_md.write_text(_render_approval_plan_markdown(plan), encoding="utf-8")
+    return plan_json
+
+def generate_dry_run_plan(now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Compute Curator lifecycle actions without writing state, usage, or skills."""
     if now is None:
         now = datetime.now(timezone.utc)
-    stale_cutoff = now - timedelta(days=get_stale_after_days())
-    archive_cutoff = now - timedelta(days=get_archive_after_days())
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
 
-    counts = {"marked_stale": 0, "archived": 0, "reactivated": 0, "checked": 0}
+    config = _read_raw_config_snapshot()
+    raw_curator = config.get("raw_curator") if isinstance(config.get("raw_curator"), dict) else {}
+    policy = _curator_policy(raw_curator)
+    apply_limits = _curator_apply_limits(raw_curator)
+    stale_after_days = _coerce_config_number(raw_curator, "stale_after_days", DEFAULT_STALE_AFTER_DAYS, int)
+    archive_after_days = _coerce_config_number(raw_curator, "archive_after_days", DEFAULT_ARCHIVE_AFTER_DAYS, int)
+    plan_id = _safe_plan_stamp(now.isoformat())
+    candidates: List[Dict[str, Any]] = []
+    mutable_candidates: List[Dict[str, Any]] = []
+    proposed_actions: List[Dict[str, Any]] = []
+    skipped: List[Dict[str, Any]] = []
 
-    for row in _u.agent_created_report():
-        counts["checked"] += 1
-        name = row["name"]
+    for row in skill_usage.agent_created_report():
+        name = str(row.get("name") or "")
+        path = _skill_path_for_name(name)
+        reasons = _protected_reasons(name, path, policy)
+        projection = _project_lifecycle(row, now, stale_after_days, archive_after_days)
+        action = _projection_to_action(str(projection.get("projected_action") or ""))
+        blocked: List[str] = []
         if row.get("pinned"):
+            blocked.append("pinned")
+        if reasons:
+            blocked.extend(reasons)
+        if _matches_policy(name, policy["denylist"]):
+            blocked.append("denylisted")
+        if not policy["allowlist"]:
+            blocked.append("no-allowlist-configured")
+        elif not _matches_policy(name, policy["allowlist"]):
+            blocked.append("not-allowlisted")
+
+        item = {
+            "name": name,
+            "path": path,
+            "state": row.get("state", skill_usage.STATE_ACTIVE),
+            "pinned": bool(row.get("pinned")),
+            "protected_reasons": reasons,
+            "blocked_reasons": blocked,
+            **projection,
+        }
+        candidates.append(item)
+        if not blocked:
+            mutable_candidates.append(item)
+        if action and blocked:
+            skipped.append(_approval_action_from_plan_item(plan_id, {**item, "action": action}))
+        elif action:
+            proposed_actions.append(_approval_action_from_plan_item(plan_id, {**item, "action": action}))
+
+    return {
+        "mode": "curator-approval-plan",
+        "plan_id": plan_id,
+        "dry_run": True,
+        "generated_at": now.isoformat(),
+        "home": str(get_hermes_home()),
+        "writes_allowed": False,
+        "approved_action_ids": [],
+        "policy": policy,
+        "apply_limits": _apply_limits_metadata(apply_limits),
+        "thresholds": {
+            "stale_after_days": stale_after_days,
+            "archive_after_days": archive_after_days,
+        },
+        "counts": {
+            "candidates": len(candidates),
+            "mutable_candidates": len(mutable_candidates),
+            "proposed_actions": len(proposed_actions),
+            "skipped_blocked_actions": len(skipped),
+        },
+        "proposed_actions": sorted(proposed_actions, key=lambda x: (x["action"], x["name"])),
+        "skipped_blocked_actions": sorted(skipped, key=lambda x: (x["action"], x["name"])),
+        "mutable_candidates": sorted(mutable_candidates, key=lambda x: x["name"]),
+        "candidates": sorted(candidates, key=lambda x: x["name"]),
+    }
+
+
+def write_dry_run_plan(plan: Optional[Dict[str, Any]] = None, output_dir: Optional[Path] = None) -> Path:
+    """Compatibility wrapper for Phase 4 manual approval plans.
+
+    Writes ``logs/curator/<timestamp>/PLAN.json`` and matching ``PLAN.md``.
+    Older callers still use this function name, but the file is now a structured
+    manual-approval plan rather than a global approval toggle.
+    """
+    return write_approval_plan(plan=plan, output_dir=output_dir)
+
+
+def apply_approved_plan(
+    approval_file: Path,
+    approved_action_ids: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Apply explicitly selected actions from a reviewed Curator plan.
+
+    Phase 4 behavior:
+    - New ``curator-approval-plan`` files require explicit action ids.
+    - No action ids means no-op.
+    - High-risk/archive actions also require that the individual action entry has
+      ``approved: true`` in PLAN.json.
+    - Every action is revalidated against the current dry-run plan and protected
+      policy at apply time, so manual plan edits cannot force protected changes.
+
+    Legacy ``curator-approval-file`` payloads are recognized only to fail closed;
+    they predate action ids/per-action approval and must be regenerated as a
+    structured ``curator-approval-plan`` before any apply can occur.
+    """
+    data = json.loads(approval_file.read_text(encoding="utf-8"))
+    mode = data.get("mode")
+    if mode not in {"curator-approval-plan", "curator-approval-file"}:
+        raise ValueError("not a curator approval plan")
+    if data.get("home") != str(get_hermes_home()):
+        raise ValueError(f"approval home mismatch: {data.get('home')} != {get_hermes_home()}")
+
+    legacy_mode = mode == "curator-approval-file"
+    if legacy_mode:
+        if data.get("approved") is not True:
+            raise ValueError("approval file is not approved; set approved to true after review")
+        raise ValueError("legacy curator approval files are read-only; regenerate a PLAN.json and pass explicit --action-id")
+    else:
+        actions = data.get("proposed_actions") or []
+        if not isinstance(actions, list):
+            raise ValueError("proposed_actions must be a list")
+        # New plans require explicit action ids from the apply call / CLI.
+        # Ignore any approved_action_ids embedded in PLAN.json so a hand-edited
+        # plan cannot self-select actions without `--action-id`.
+        selected_ids = set(approved_action_ids or [])
+
+    if not isinstance(actions, list):
+        raise ValueError("approval actions must be a list")
+
+    if str(os.environ.get("HERMES_CURATOR_ENABLED", "")).strip().lower() in {"0", "false", "no", "off"}:
+        raise ValueError("curator.apply refused: HERMES_CURATOR_ENABLED kill switch is active")
+
+    limits = _curator_apply_limits()
+    if not limits.get("require_approval"):
+        raise ValueError("curator.apply refused: require_approval must be true")
+    if limits.get("allow_terminal"):
+        raise ValueError("curator.apply refused: allow_terminal must be false")
+
+    current_plan = generate_dry_run_plan()
+    currently_proposed = {
+        (_action_skill_name(item), item.get("action"))
+        for item in (current_plan.get("proposed_actions") or [])
+        if isinstance(item, dict)
+    }
+
+    counts = {"checked": 0, "marked_stale": 0, "archived": 0, "reactivated": 0, "skipped": 0}
+    details: List[Dict[str, Any]] = []
+    selected_seen = 0
+    archive_seen = 0
+    max_actions = limits.get("max_actions_per_run")
+    max_archives = limits.get("max_archives_per_run")
+    for action in actions:
+        if not isinstance(action, dict):
+            counts["checked"] += 1
+            counts["skipped"] += 1
+            details.append({"status": "skipped", "reason": "invalid action entry"})
             continue
-
-        last_activity = _parse_iso(row.get("last_activity_at"))
-        # If never active, treat created_at as the anchor so new skills don't
-        # immediately archive themselves.
-        anchor = last_activity or _parse_iso(row.get("created_at")) or now
-        if anchor.tzinfo is None:
-            anchor = anchor.replace(tzinfo=timezone.utc)
-
-        current = row.get("state", _u.STATE_ACTIVE)
-
-        if anchor <= archive_cutoff and current != _u.STATE_ARCHIVED:
-            ok, _msg = _u.archive_skill(name)
-            if ok:
+        action_id = str(action.get("action_id") or "")
+        if selected_ids is not None and action_id not in selected_ids:
+            continue
+        if max_actions is not None and selected_seen >= max_actions:
+            counts["checked"] += 1
+            counts["skipped"] += 1
+            details.append({"action_id": action_id, "status": "skipped", "reason": f"max_actions_per_run exceeded: {max_actions}"})
+            continue
+        selected_seen += 1
+        counts["checked"] += 1
+        name = _action_skill_name(action)
+        proposed = str(action.get("action") or "")
+        risk = str(action.get("risk") or _risk_for_action(proposed))
+        if selected_ids is not None and not selected_ids:
+            continue
+        if not legacy_mode and (risk == "high" or proposed == "archive") and action.get("approved") is not True:
+            counts["skipped"] += 1
+            details.append({
+                "action_id": action_id,
+                "name": name,
+                "action": proposed,
+                "status": "skipped",
+                "reason": "high-risk/archive action requires per-action approved=true",
+            })
+            continue
+        if (name, proposed) not in currently_proposed:
+            counts["skipped"] += 1
+            details.append({"action_id": action_id, "name": name, "action": proposed, "status": "skipped", "reason": "not in current dry-run plan"})
+            continue
+        ok, reason = _validate_action_allowed(str(name or ""), str(proposed or ""))
+        if not ok:
+            counts["skipped"] += 1
+            details.append({"action_id": action_id, "name": name, "action": proposed, "status": "skipped", "reason": reason})
+            continue
+        if proposed == "archive":
+            if limits.get("first_run_archive_block"):
+                counts["skipped"] += 1
+                details.append({"action_id": action_id, "name": name, "action": proposed, "status": "skipped", "reason": "first-run archive block is enabled"})
+                continue
+            if max_archives is not None and archive_seen >= max_archives:
+                counts["skipped"] += 1
+                details.append({"action_id": action_id, "name": name, "action": proposed, "status": "skipped", "reason": f"max_archives_per_run exceeded: {max_archives}"})
+                continue
+            archive_seen += 1
+        if proposed == "archive":
+            ok2, msg = skill_usage.archive_skill(str(name))
+            if ok2:
                 counts["archived"] += 1
-        elif anchor <= stale_cutoff and current == _u.STATE_ACTIVE:
-            _u.set_state(name, _u.STATE_STALE)
+                details.append({"action_id": action_id, "name": name, "action": proposed, "status": "applied", "message": msg})
+            else:
+                counts["skipped"] += 1
+                details.append({"action_id": action_id, "name": name, "action": proposed, "status": "skipped", "reason": msg})
+        elif proposed == "mark_stale":
+            skill_usage.set_state(str(name), skill_usage.STATE_STALE)
             counts["marked_stale"] += 1
-        elif anchor > stale_cutoff and current == _u.STATE_STALE:
-            # Skill got used again after being marked stale — reactivate.
-            _u.set_state(name, _u.STATE_ACTIVE)
+            details.append({"action_id": action_id, "name": name, "action": proposed, "status": "applied"})
+        elif proposed == "reactivate":
+            skill_usage.set_state(str(name), skill_usage.STATE_ACTIVE)
             counts["reactivated"] += 1
+            details.append({"action_id": action_id, "name": name, "action": proposed, "status": "applied"})
+        else:
+            counts["skipped"] += 1
+            details.append({"action_id": action_id, "name": name, "action": proposed, "status": "skipped", "reason": "unsupported curator apply action"})
+    return {"approval_file": str(approval_file), "counts": counts, "details": details}
 
-    return counts
+
+def generate_read_only_audit(now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Return a Curator audit payload without performing any mutations.
+
+    Safety contract: this function must not call ``apply_automatic_transitions``,
+    ``run_curator_review``, ``archive_skill``, ``set_state``, ``set_pinned``,
+    ``save_state``, ``save_usage``, skill_manage, or terminal. It reads config,
+    manifests, lock files, skill frontmatter, existing usage, and existing state.
+    """
+    if now is None:
+        now = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+
+    home = get_hermes_home()
+    skills_dir = home / "skills"
+    config = _read_raw_config_snapshot()
+    raw_curator = config.get("raw_curator") if isinstance(config.get("raw_curator"), dict) else {}
+    enabled = is_enabled()
+    interval_hours = _coerce_config_number(raw_curator, "interval_hours", DEFAULT_INTERVAL_HOURS, int)
+    min_idle_hours = _coerce_config_number(raw_curator, "min_idle_hours", DEFAULT_MIN_IDLE_HOURS, float)
+    stale_after_days = _coerce_config_number(raw_curator, "stale_after_days", DEFAULT_STALE_AFTER_DAYS, int)
+    archive_after_days = _coerce_config_number(raw_curator, "archive_after_days", DEFAULT_ARCHIVE_AFTER_DAYS, int)
+    state_path = _state_file()
+    usage_path = skill_usage._usage_file()  # type: ignore[attr-defined]
+    bundled_manifest = skills_dir / ".bundled_manifest"
+    hub_lock = skills_dir / ".hub" / "lock.json"
+
+    policy = _curator_policy(raw_curator)
+    apply_limits = _curator_apply_limits(raw_curator)
+    usage = skill_usage.load_usage()
+    rows = skill_usage.agent_created_report()
+    live_skill_paths = _iter_live_skill_markdown_paths()
+    bundled = skill_usage._read_bundled_manifest_names()  # type: ignore[attr-defined]
+    hub = skill_usage._read_hub_installed_names()  # type: ignore[attr-defined]
+
+    enriched: List[Dict[str, Any]] = []
+    projected_counts: Dict[str, int] = {}
+    protected_mutable: List[Dict[str, Any]] = []
+    missing_usage_records: List[str] = []
+    for row in rows:
+        name = str(row.get("name") or "")
+        path = _skill_path_for_name(name)
+        reasons = _protected_reasons(name, path, policy)
+        projection = _project_lifecycle(row, now, stale_after_days, archive_after_days)
+        action = projection.get("projected_action") or "unknown"
+        projected_counts[action] = projected_counts.get(action, 0) + 1
+        if name not in usage:
+            missing_usage_records.append(name)
+        blocked: List[str] = []
+        if row.get("pinned"):
+            blocked.append("pinned")
+        if reasons:
+            blocked.extend(reasons)
+        if _matches_policy(name, policy["denylist"]):
+            blocked.append("denylisted")
+        if not policy["allowlist"]:
+            blocked.append("no-allowlist-configured")
+        elif not _matches_policy(name, policy["allowlist"]):
+            blocked.append("not-allowlisted")
+        item = {
+            "name": name,
+            "path": path,
+            "state": row.get("state", skill_usage.STATE_ACTIVE),
+            "pinned": bool(row.get("pinned")),
+            "activity_count": row.get("activity_count", 0),
+            "use_count": row.get("use_count", 0),
+            "view_count": row.get("view_count", 0),
+            "patch_count": row.get("patch_count", 0),
+            "last_activity_at": row.get("last_activity_at"),
+            "created_at": row.get("created_at"),
+            "protected_reasons": reasons,
+            "blocked_reasons": blocked,
+            **projection,
+        }
+        enriched.append(item)
+        if reasons and not row.get("pinned"):
+            protected_mutable.append(item)
+
+    paused = bool(load_state().get("paused"))
+    payload = {
+        "mode": "read-only-audit",
+        "generated_at": now.isoformat(),
+        "home": str(home),
+        "skills_dir": str(skills_dir),
+        "config": {
+            **config,
+            "effective_enabled": enabled,
+            "effective_paused": paused,
+            "source_default_enabled_if_missing": CURATOR_DEFAULT_ENABLED,
+            "default_enabled_risk": False,
+            "explicit_enabled_missing": not config.get("enabled_key_present", False),
+            "env_kill_switch_active": str(os.environ.get("HERMES_CURATOR_ENABLED", "")).strip().lower() in {"0", "false", "no", "off"},
+            "review_max_iterations": get_review_max_iterations(),
+            "review_max_iterations_cap": CURATOR_REVIEW_MAX_ITERATIONS,
+            "interval_hours": interval_hours,
+            "min_idle_hours": min_idle_hours,
+            "stale_after_days": stale_after_days,
+            "archive_after_days": archive_after_days,
+            "apply_limits": _apply_limits_metadata(apply_limits),
+        },
+        "state_file": {"path": str(state_path), "exists": state_path.exists()},
+        "usage_file": {"path": str(usage_path), "exists": usage_path.exists(), "entries": len(usage)},
+        "inputs_read": {
+            "config_yaml": config.get("exists", False),
+            "bundled_manifest": bundled_manifest.exists(),
+            "hub_lock": hub_lock.exists(),
+            "usage_json": usage_path.exists(),
+            "curator_state": state_path.exists(),
+            "skill_frontmatter_count": len(live_skill_paths),
+        },
+        "mutation_guards": {
+            "called_apply_automatic_transitions": False,
+            "called_run_curator_review": False,
+            "called_archive_skill": False,
+            "called_skill_manage": False,
+            "called_terminal": False,
+            "writes_allowed": False,
+        },
+        "current_mutating_tool_surface": {
+            "llm_review_prompt_mentions_skill_manage": "skill_manage" in CURATOR_REVIEW_PROMPT,
+            "llm_review_prompt_mentions_terminal": "terminal" in CURATOR_REVIEW_PROMPT,
+            "run_curator_review_max_iterations": get_review_max_iterations(),
+            "run_curator_review_max_iterations_cap": CURATOR_REVIEW_MAX_ITERATIONS,
+        },
+        "counts": {
+            "live_skill_files": len(live_skill_paths),
+            "bundled_manifest_names": len(bundled),
+            "hub_installed_names": len(hub),
+            "agent_created_candidates": len(enriched),
+            "mutable_candidates": sum(1 for x in enriched if not x.get("blocked_reasons")),
+            "protected_candidates": sum(1 for x in enriched if x.get("protected_reasons")),
+            "protected_unpinned_candidates": len(protected_mutable),
+            "missing_usage_records": len(missing_usage_records),
+            "projected_actions": projected_counts,
+        },
+        "missing_usage_records": sorted(missing_usage_records),
+        "protected_unpinned_candidates": sorted(protected_mutable, key=lambda x: x["name"]),
+        "mutable_candidates": sorted([x for x in enriched if not x.get("blocked_reasons")], key=lambda x: x["name"]),
+        "agent_created_candidates": sorted(enriched, key=lambda x: x["name"]),
+    }
+    return payload
+
+
+def render_read_only_audit_markdown(payload: Dict[str, Any]) -> str:
+    cfg = payload.get("config") or {}
+    counts = payload.get("counts") or {}
+    guards = payload.get("mutation_guards") or {}
+    surface = payload.get("current_mutating_tool_surface") or {}
+    lines: List[str] = []
+    lines.append(f"# Curator read-only audit — {payload.get('generated_at')}\n")
+    lines.append(f"Home: `{payload.get('home')}`")
+    lines.append(f"Skills dir: `{payload.get('skills_dir')}`")
+    lines.append("")
+    lines.append("## Config and trigger risk\n")
+    lines.append(f"- config path: `{cfg.get('path')}`")
+    lines.append(f"- config exists: {cfg.get('exists')}")
+    lines.append(f"- curator block present: {cfg.get('curator_block_present')}")
+    lines.append(f"- enabled key present: {cfg.get('enabled_key_present')}")
+    lines.append(f"- effective enabled: {cfg.get('effective_enabled')}")
+    lines.append(f"- effective paused: {cfg.get('effective_paused')}")
+    lines.append(f"- default enabled if key missing: {cfg.get('source_default_enabled_if_missing')}")
+    lines.append(f"- explicit enabled key missing: {cfg.get('explicit_enabled_missing')}")
+    lines.append(f"- default-enabled risk if key missing: {cfg.get('default_enabled_risk')}")
+    lines.append(f"- env kill switch active: {cfg.get('env_kill_switch_active')}")
+    lines.append(f"- review max iterations: {cfg.get('review_max_iterations')} (cap {cfg.get('review_max_iterations_cap')})")
+    lines.append(f"- interval hours: {cfg.get('interval_hours')}")
+    lines.append(f"- min idle hours: {cfg.get('min_idle_hours')}")
+    lines.append(f"- stale/archive thresholds: {cfg.get('stale_after_days')}d / {cfg.get('archive_after_days')}d")
+    lines.append("")
+    lines.append("## Inputs read\n")
+    for key, value in sorted((payload.get("inputs_read") or {}).items()):
+        lines.append(f"- {key}: {value}")
+    lines.append("")
+    lines.append("## Mutation guard assertions\n")
+    for key, value in sorted(guards.items()):
+        lines.append(f"- {key}: {value}")
+    lines.append("")
+    lines.append("## Current mutating tool surface in non-audit Curator\n")
+    for key, value in sorted(surface.items()):
+        lines.append(f"- {key}: {value}")
+    lines.append("")
+    lines.append("## Counts\n")
+    for key, value in sorted(counts.items()):
+        lines.append(f"- {key}: {value}")
+    lines.append("")
+    protected = payload.get("protected_unpinned_candidates") or []
+    lines.append(f"## Protected candidates that are still mutable if Curator is enabled ({len(protected)})\n")
+    if protected:
+        for item in protected[:100]:
+            reasons = ", ".join(item.get("protected_reasons") or [])
+            lines.append(
+                f"- `{item.get('name')}` state={item.get('state')} pinned={item.get('pinned')} "
+                f"projected={item.get('projected_action')} reasons={reasons} path=`{item.get('path')}`"
+            )
+        if len(protected) > 100:
+            lines.append(f"- … and {len(protected) - 100} more")
+    else:
+        lines.append("- none")
+    lines.append("")
+    candidates = payload.get("agent_created_candidates") or []
+    lines.append(f"## Agent-created candidates ({len(candidates)})\n")
+    for item in candidates[:200]:
+        prot = ",".join(item.get("protected_reasons") or []) or "no"
+        lines.append(
+            f"- `{item.get('name')}` state={item.get('state')} pinned={item.get('pinned')} "
+            f"activity={item.get('activity_count')} last={item.get('last_activity_at') or 'never'} "
+            f"projected={item.get('projected_action')} protected={prot}"
+        )
+    if len(candidates) > 200:
+        lines.append(f"- … and {len(candidates) - 200} more (see JSON)")
+    lines.append("")
+    lines.append("## Safety note\n")
+    lines.append("This report was generated by read-only audit code. It does not run automatic transitions, LLM review, archive/restore, skill_manage, or terminal.")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def write_read_only_audit_report(
+    payload: Optional[Dict[str, Any]] = None,
+    output_dir: Optional[Path] = None,
+) -> Path:
+    """Write JSON + markdown audit files under logs/curator-audits/.
+
+    This is the only write in Phase 1 audit mode, and it is intentionally kept
+    outside the skills tree so it cannot create state, telemetry, archives, or
+    skill edits.
+    """
+    if payload is None:
+        payload = generate_read_only_audit()
+    root = output_dir or (get_hermes_home() / "logs" / "curator-audits")
+    root.mkdir(parents=True, exist_ok=True)
+    stamp = str(payload.get("generated_at") or datetime.now(timezone.utc).isoformat())
+    safe_stamp = stamp.replace(":", "").replace("+", "Z").replace(".", "-")
+    report_dir = root / safe_stamp
+    suffix = 1
+    while report_dir.exists():
+        suffix += 1
+        report_dir = root / f"{safe_stamp}-{suffix}"
+    report_dir.mkdir(parents=True, exist_ok=False)
+    (report_dir / "audit.json").write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    (report_dir / "AUDIT.md").write_text(
+        render_read_only_audit_markdown(payload),
+        encoding="utf-8",
+    )
+    return report_dir
 
 
 # ---------------------------------------------------------------------------
@@ -302,16 +1231,15 @@ CURATOR_REVIEW_PROMPT = (
     "3. Three ways to consolidate — use the right one per cluster:\n"
     "   a. MERGE INTO EXISTING UMBRELLA — one skill in the cluster is "
     "already broad enough to be the umbrella (example: `pr-triage-"
-    "salvage` for the PR review cluster). Patch it to add a labeled "
-    "section for each sibling's unique insight, then archive the "
-    "siblings.\n"
+    "salvage` for the PR review cluster). Recommend labeled sections "
+    "for each sibling's unique insight and list which siblings would be "
+    "archived after approval.\n"
     "   b. CREATE A NEW UMBRELLA SKILL.md — no existing member is broad "
-    "enough. Use skill_manage action=create to write a new class-level "
-    "skill whose SKILL.md covers the shared workflow and has short "
-    "labeled subsections. Archive the now-absorbed narrow siblings.\n"
+    "enough. Recommend a new class-level skill whose SKILL.md would cover "
+    "the shared workflow and short labeled subsections.\n"
     "   c. DEMOTE TO REFERENCES/TEMPLATES/SCRIPTS — a sibling has "
-    "narrow-but-valuable session-specific content. Move it into the "
-    "umbrella's appropriate support directory:\n"
+    "narrow-but-valuable session-specific content. Recommend the "
+    "umbrella support path it should move into:\n"
     "      • `references/<topic>.md` for session-specific detail OR "
     "condensed knowledge banks (quoted research, API docs excerpts, "
     "domain notes, provider quirks, reproduction recipes)\n"
@@ -319,9 +1247,7 @@ CURATOR_REVIEW_PROMPT = (
     "copied and modified\n"
     "      • `scripts/<name>.<ext>` for statically re-runnable actions "
     "(verification scripts, fixture generators, probes)\n"
-    "      Then archive the old sibling. Use `terminal` with `mkdir -p "
-    "~/.hermes/skills/<umbrella>/references/ && mv ... <umbrella>/"
-    "references/<topic>.md` (or templates/ / scripts/).\n"
+    "      Then archive the old sibling through the curator-approved archive path after its content is preserved.\n"
     "4. Also flag skills whose NAME is too narrow (contains a PR number, "
     "a feature codename, a specific error string, an 'audit' / "
     "'diagnosis' / 'salvage' session artifact). These almost always "
@@ -329,24 +1255,17 @@ CURATOR_REVIEW_PROMPT = (
     "5. Iterate. After one consolidation round, scan the remaining set "
     "and look for the NEXT umbrella opportunity. Don't stop after 3 "
     "merges.\n\n"
-    "Your toolset:\n"
+    "Your toolset is read-only in Phase 2:\n"
     "  - skills_list, skill_view        — read the current landscape\n"
-    "  - skill_manage action=patch      — add sections to the umbrella\n"
-    "  - skill_manage action=create     — create a new umbrella SKILL.md\n"
-    "  - skill_manage action=write_file — add a references/, templates/, "
-    "or scripts/ file under an existing skill (the skill must already "
-    "exist)\n"
-    "  - terminal                       — mv a sibling into the archive "
-    "OR move its content into a support subfile\n\n"
+    "  - Do not patch, create, archive, delete, or move skills. Return recommendations only; writes require a reviewed approval file.\n\n"
     "'keep' is a legitimate decision ONLY when the skill is already a "
     "class-level umbrella and none of the proposed merges would improve "
     "discoverability. 'This is narrow but distinct from its siblings' "
     "is NOT a reason to keep — it's a reason to move it under an "
     "umbrella as a subsection or support file.\n\n"
-    "Expected output: real umbrella-ification. Process every obvious "
-    "cluster. If you end the pass with fewer than 10 archives, you "
-    "stopped too early — go back and look at the clusters you left "
-    "alone.\n\n"
+    "Expected output: conservative, evidence-backed umbrella recommendations. "
+    "Process every obvious cluster, but there is no archive quota; recommending "
+    "zero archives is correct when the evidence does not justify movement.\n\n"
     "When done, write a human summary AND a structured machine-readable "
     "block so downstream tooling can distinguish consolidation from "
     "pruning. Format EXACTLY:\n\n"
@@ -360,10 +1279,9 @@ CURATOR_REVIEW_PROMPT = (
     "  - name: <skill-name>\n"
     "    reason: <one short sentence — why archived with no merge target>\n"
     "```\n\n"
-    "Every skill you moved to .archive/ MUST appear in exactly one of the "
-    "two lists. If you consolidated X into umbrella Y (patched Y, wrote "
-    "a references file to Y, or created Y with X's content absorbed), X "
-    "goes under `consolidations` with `into: Y`. If you archived X with "
+    "Every skill you recommend moving to .archive/ MUST appear in exactly one of the "
+    "two lists. If you would consolidate X into umbrella Y, X goes under "
+    "`consolidations` with `into: Y`. If you would archive X with "
     "no absorption — truly stale, irrelevant, or obsolete — X goes under "
     "`prunings`. Leave a list empty (`consolidations: []`) if none. Do "
     "not omit the block. The block comes AFTER your human-readable "
@@ -970,12 +1888,40 @@ def _render_report_markdown(p: Dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 
 def _render_candidate_list() -> str:
-    """Human/agent-readable list of agent-created skills with usage stats."""
+    """Human/agent-readable list of mutable agent-created skills with usage stats."""
     rows = skill_usage.agent_created_report()
     if not rows:
         return "No agent-created skills to review."
-    lines = [f"Agent-created skills ({len(rows)}):\n"]
+    policy = _curator_policy()
+    included: List[Dict[str, Any]] = []
+    excluded: List[str] = []
     for r in rows:
+        name = str(r.get("name") or "")
+        path = _skill_path_for_name(name)
+        reasons = _protected_reasons(name, path, policy)
+        blocked: List[str] = []
+        if r.get("pinned"):
+            blocked.append("pinned")
+        if reasons:
+            blocked.extend(reasons)
+        if _matches_policy(name, policy["denylist"]):
+            blocked.append("denylisted")
+        if not policy["allowlist"]:
+            blocked.append("no-allowlist-configured")
+        elif not _matches_policy(name, policy["allowlist"]):
+            blocked.append("not-allowlisted")
+        if blocked:
+            excluded.append(f"- {name} excluded={','.join(blocked)}")
+            continue
+        included.append(r)
+    if not included:
+        lines = ["No mutable agent-created skills to review."]
+        if excluded:
+            lines.append("Excluded skills:")
+            lines.extend(excluded)
+        return "\n".join(lines)
+    lines = [f"Mutable agent-created skills ({len(included)}):\n"]
+    for r in included:
         lines.append(
             f"- {r['name']}  "
             f"state={r['state']}  "
@@ -986,6 +1932,9 @@ def _render_candidate_list() -> str:
             f"patches={r.get('patch_count', 0)}  "
             f"last_activity={r.get('last_activity_at') or 'never'}"
         )
+    if excluded:
+        lines.append("\nExcluded skills (not mutable):")
+        lines.extend(excluded)
     return "\n".join(lines)
 
 
@@ -996,121 +1945,47 @@ def run_curator_review(
     """Execute a single curator review pass.
 
     Steps:
-      1. Apply automatic state transitions (pure, no LLM).
-      2. If there are agent-created skills, spawn a forked AIAgent that runs
-         the LLM review prompt against the current candidate list.
-      3. Update .curator_state with last_run_at and a one-line summary.
+      1. Generate a dry-run lifecycle plan.
+      2. Write a human-reviewable approval file containing exact proposed actions.
+      3. Update .curator_state with last_run_at and approval path.
       4. Invoke *on_summary* with a user-visible description.
 
-    If *synchronous* is True, the LLM review runs in the calling thread; the
-    default is to spawn a daemon thread so the caller returns immediately.
+    Phase 2 safety note: this path never mutates skills and does not run an LLM
+    write pass. Mutations require `hermes curator apply --approval-file ...`.
     """
     start = datetime.now(timezone.utc)
-    counts = apply_automatic_transitions(now=start)
+    plan = generate_dry_run_plan(now=start)
+    approval_path = write_dry_run_plan(plan)
+    counts = {
+        "marked_stale": 0,
+        "archived": 0,
+        "reactivated": 0,
+        "checked": len(plan.get("candidates") or []),
+        "skipped": len(plan.get("skipped_blocked_actions") or []),
+        "approval_required": len(plan.get("proposed_actions") or []),
+    }
+    auto_summary = f"dry-run only; approval file: {approval_path}"
 
-    auto_summary_parts = []
-    if counts["marked_stale"]:
-        auto_summary_parts.append(f"{counts['marked_stale']} marked stale")
-    if counts["archived"]:
-        auto_summary_parts.append(f"{counts['archived']} archived")
-    if counts["reactivated"]:
-        auto_summary_parts.append(f"{counts['reactivated']} reactivated")
-    auto_summary = ", ".join(auto_summary_parts) if auto_summary_parts else "no changes"
-
-    # Persist state before the LLM pass so a crash mid-review still records
-    # the run and doesn't immediately re-trigger.
+    # Persist state before returning so a crash/restart does not immediately
+    # re-trigger a review. Phase 2 never mutates skills from this path.
     state = load_state()
     state["last_run_at"] = start.isoformat()
     state["run_count"] = int(state.get("run_count", 0)) + 1
     state["last_run_summary"] = f"auto: {auto_summary}"
+    state["last_approval_path"] = str(approval_path)
     save_state(state)
 
-    def _llm_pass():
-        nonlocal auto_summary
-        # Snapshot skill state BEFORE the LLM pass so the report can diff.
+    final_summary = f"auto: {auto_summary}; llm: skipped (approval required)"
+    if on_summary:
         try:
-            before_report = skill_usage.agent_created_report()
+            on_summary(f"curator: {final_summary}")
         except Exception:
-            before_report = []
-        before_names = {r.get("name") for r in before_report if isinstance(r, dict)}
-
-        llm_meta: Dict[str, Any] = {}
-        try:
-            candidate_list = _render_candidate_list()
-            if "No agent-created skills" in candidate_list:
-                final_summary = f"auto: {auto_summary}; llm: skipped (no candidates)"
-                llm_meta = {
-                    "final": "",
-                    "summary": "skipped (no candidates)",
-                    "model": "",
-                    "provider": "",
-                    "tool_calls": [],
-                    "error": None,
-                }
-            else:
-                prompt = f"{CURATOR_REVIEW_PROMPT}\n\n{candidate_list}"
-                llm_meta = _run_llm_review(prompt)
-                final_summary = (
-                    f"auto: {auto_summary}; llm: {llm_meta.get('summary', 'no change')}"
-                )
-        except Exception as e:
-            logger.debug("Curator LLM pass failed: %s", e, exc_info=True)
-            final_summary = f"auto: {auto_summary}; llm: error ({e})"
-            llm_meta = {
-                "final": "",
-                "summary": f"error ({e})",
-                "model": "",
-                "provider": "",
-                "tool_calls": [],
-                "error": str(e),
-            }
-
-        elapsed = (datetime.now(timezone.utc) - start).total_seconds()
-        state2 = load_state()
-        state2["last_run_duration_seconds"] = elapsed
-        state2["last_run_summary"] = final_summary
-
-        # Write the per-run report. Runs in a best-effort try so a
-        # reporting bug never breaks the curator itself. Report path is
-        # recorded in state so `hermes curator status` can point at it.
-        try:
-            after_report = skill_usage.agent_created_report()
-        except Exception:
-            after_report = []
-        try:
-            report_path = _write_run_report(
-                started_at=start,
-                elapsed_seconds=elapsed,
-                auto_counts=counts,
-                auto_summary=auto_summary,
-                before_report=before_report,
-                before_names=before_names,
-                after_report=after_report,
-                llm_meta=llm_meta,
-            )
-            if report_path is not None:
-                state2["last_report_path"] = str(report_path)
-        except Exception as e:
-            logger.debug("Curator report write failed: %s", e, exc_info=True)
-
-        save_state(state2)
-
-        if on_summary:
-            try:
-                on_summary(f"curator: {final_summary}")
-            except Exception:
-                pass
-
-    if synchronous:
-        _llm_pass()
-    else:
-        t = threading.Thread(target=_llm_pass, daemon=True, name="curator-review")
-        t.start()
-
+            pass
     return {
         "started_at": start.isoformat(),
         "auto_transitions": counts,
         "summary_so_far": auto_summary,
+        "approval_path": str(approval_path),
     }
 
 
@@ -1228,12 +2103,12 @@ def _run_llm_review(prompt: str) -> Dict[str, Any]:
             api_key=_api_key,
             base_url=_base_url,
             api_mode=_api_mode,
-            # Umbrella-building over a large skill collection is worth a
-            # high iteration ceiling — the pass typically takes 50-100
-            # API calls against hundreds of candidate skills. The
-            # single-session review path caps itself at a much smaller
-            # number because it's not doing a curation sweep.
-            max_iterations=9999,
+            # Keep the background curator bounded; large consolidations should
+            # be split across reviewed/approved runs, not granted an unlimited
+            # tool loop.
+            max_iterations=get_review_max_iterations(),
+            enabled_toolsets=[],
+            disabled_toolsets=["terminal", "skills"],
             quiet_mode=True,
             platform="curator",
             skip_context_files=True,
@@ -1304,11 +2179,14 @@ def maybe_run_curator(
     try:
         if not should_run_now():
             return None
-        # Idle gating: only enforce when the caller provided a measurement.
-        if idle_for_seconds is not None:
-            min_idle_s = get_min_idle_hours() * 3600.0
-            if idle_for_seconds < min_idle_s:
+        # Idle gating: fail closed when idleness is unknown and an idle window
+        # is configured. CLI/gateway startup must not pass fake infinity.
+        min_idle_s = get_min_idle_hours() * 3600.0
+        if idle_for_seconds is None:
+            if min_idle_s > 0:
                 return None
+        elif idle_for_seconds < min_idle_s:
+            return None
         return run_curator_review(on_summary=on_summary)
     except Exception as e:
         logger.debug("maybe_run_curator failed: %s", e, exc_info=True)

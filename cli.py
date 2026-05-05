@@ -9603,7 +9603,9 @@ class HermesCLI:
         try:
             from agent.curator import maybe_run_curator
             maybe_run_curator(
-                idle_for_seconds=float("inf"),  # CLI startup = fully idle
+                # Startup idleness is unknown, not infinite. Curator should not
+                # bypass min_idle_hours until a real idle measurement exists.
+                idle_for_seconds=None,
                 on_summary=lambda msg: self._console_print(
                     f"[dim #6b7684]💾 {msg}[/]"
                 ),
