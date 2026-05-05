@@ -2081,6 +2081,78 @@ class TestConcurrentToolExecution:
         assert json.loads(result) == {"error": "Blocked"}
         assert agent._turns_since_memory == 5
 
+    def test_policy_denied_memory_tool_skips_builtin_memory_mutation(self, agent):
+        """Central policy denial should stop built-in memory writes before mutation."""
+        from agent.policy import PolicyDecision
+
+        denied = PolicyDecision(False, "sensitive", "test deny", audit_level="normal")
+        with (
+            patch("agent.policy.authorize_action", return_value=denied),
+            patch("agent.policy.audit_policy_decision", return_value=True) as audit,
+            patch("tools.memory_tool.memory_tool", side_effect=AssertionError("should not run")),
+        ):
+            result = agent._invoke_tool(
+                "memory", {"action": "add", "target": "memory", "content": "x"}, "task-1",
+            )
+
+        assert "Policy denied action: test deny" in json.loads(result)["error"]
+        audit.assert_called_once()
+
+    def test_memory_policy_exception_fails_closed_before_mutation(self, agent):
+        """Policy exceptions fail closed for built-in memory mutations."""
+        with (
+            patch("agent.policy.authorize_action", side_effect=RuntimeError("boom")),
+            patch("tools.memory_tool.memory_tool", side_effect=AssertionError("should not run")),
+        ):
+            result = agent._invoke_tool(
+                "memory", {"action": "replace", "target": "user", "content": "x", "old_text": "y"}, "task-1",
+            )
+
+        assert json.loads(result) == {"error": "⛔ Policy denied agent tool: policy evaluation failed closed"}
+
+    def test_policy_denied_memory_provider_tool_skips_provider_dispatch(self, agent):
+        """External memory-provider tools also pass through policy before dispatch."""
+        from agent.policy import PolicyDecision
+
+        manager = MagicMock()
+        manager.has_tool.return_value = True
+        manager.handle_tool_call.side_effect = AssertionError("should not run")
+        agent._memory_manager = manager
+        denied = PolicyDecision(False, "sensitive", "provider deny", audit_level="normal")
+
+        with (
+            patch("agent.policy.authorize_action", return_value=denied),
+            patch("agent.policy.audit_policy_decision", return_value=True),
+        ):
+            result = agent._invoke_tool("honcho_write", {"content": "x"}, "task-1")
+
+        assert "provider deny" in json.loads(result)["error"]
+        manager.handle_tool_call.assert_not_called()
+
+    def test_sequential_memory_policy_denial_skips_builtin_memory_mutation(self, agent):
+        """Sequential tool execution must enforce the same memory policy gate."""
+        from agent.policy import PolicyDecision
+
+        tool_call = _mock_tool_call(
+            name="memory",
+            arguments='{"action":"add","target":"memory","content":"x"}',
+            call_id="mem-1",
+        )
+        mock_msg = _mock_assistant_msg(content="", tool_calls=[tool_call])
+        messages = []
+        denied = PolicyDecision(False, "sensitive", "seq deny", audit_level="normal")
+
+        with (
+            patch("agent.policy.authorize_action", return_value=denied),
+            patch("agent.policy.audit_policy_decision", return_value=True),
+            patch("tools.memory_tool.memory_tool", side_effect=AssertionError("should not run")),
+        ):
+            agent._execute_tool_calls_sequential(mock_msg, messages, "task-1")
+
+        assert len(messages) == 1
+        assert messages[0]["name"] == "memory"
+        assert "seq deny" in json.loads(messages[0]["content"])["error"]
+
 
 class TestPathsOverlap:
     """Unit tests for the _paths_overlap helper."""

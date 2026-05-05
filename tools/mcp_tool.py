@@ -2656,6 +2656,27 @@ def _existing_tool_names() -> List[str]:
     return names
 
 
+def _mcp_policy_metadata(config: dict, *, utility: bool = False) -> dict:
+    """Return policy metadata for dynamically registered MCP tools.
+
+    MCP tools execute against an external server and their side effects are not
+    reliably inferable from the OpenAI schema alone. Treat them as sensitive by
+    default, while allowing explicit server config to declare a stricter or more
+    specific action class later.
+    """
+    policy = config.get("policy") or {}
+    return {
+        "policy_action_class": policy.get("action_class") or "sensitive",
+        "policy_resource_type": policy.get("resource_type") or "mcp_tool",
+        "policy_audit_level": policy.get("audit_level") or "normal",
+        "policy_side_effects": tuple(
+            policy.get("side_effects")
+            or (("external MCP utility call",) if utility else ("external MCP tool call",))
+        ),
+        "policy_disallow_model_origin": bool(policy.get("disallow_model_origin", False)),
+    }
+
+
 def _register_server_tools(name: str, server: MCPServerTask, config: dict) -> List[str]:
     """Register tools from an already-connected server into the registry.
 
@@ -2719,6 +2740,7 @@ def _register_server_tools(name: str, server: MCPServerTask, config: dict) -> Li
             check_fn=_make_check_fn(name),
             is_async=False,
             description=schema["description"],
+            **_mcp_policy_metadata(config),
         )
         registered_names.append(tool_name_prefixed)
 
@@ -2755,6 +2777,7 @@ def _register_server_tools(name: str, server: MCPServerTask, config: dict) -> Li
             check_fn=check_fn,
             is_async=False,
             description=schema["description"],
+            **_mcp_policy_metadata(config, utility=True),
         )
         registered_names.append(util_name)
 

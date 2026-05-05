@@ -174,6 +174,47 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
     return None
 
 
+def _authorize_file_policy(operation: str, filepath: str, task_id: str = "default") -> str | None:
+    """Authorize file writes through the central policy layer."""
+    try:
+        from agent.policy import (
+            PolicyAction,
+            PolicyRequest,
+            PolicyResource,
+            PolicySubject,
+            audit_policy_decision,
+            authorize_action,
+        )
+
+        try:
+            resolved = str(_resolve_path_for_task(filepath, task_id))
+        except Exception:
+            resolved = filepath
+        action_class = "sensitive" if _check_sensitive_path(filepath, task_id) else "low_risk_write"
+        request = PolicyRequest(
+            subject=PolicySubject(origin="model", session_key=task_id),
+            action=PolicyAction(
+                name=f"file.{operation}",
+                action_class=action_class,
+                resource_type="file",
+                side_effects=("writes file content",),
+            ),
+            resource=PolicyResource(id=resolved, type="file"),
+            context={"path": filepath, "task_id": task_id},
+            audit_level="normal" if action_class == "sensitive" else "none",
+        )
+        decision = authorize_action(request)
+        if request.audit_level != "none" or not decision.allow:
+            if not audit_policy_decision(request, decision):
+                return "Policy denied file operation: guardrail audit logging failed."
+        if not decision.allow:
+            return f"Policy denied file operation: {decision.reason}"
+    except Exception as exc:
+        logger.warning("File policy evaluation failed closed: %s", exc)
+        return "Policy denied file operation: policy evaluation failed closed."
+    return None
+
+
 def _is_expected_write_exception(exc: Exception) -> bool:
     """Return True for expected write denials that should not hit error logs."""
     if isinstance(exc, PermissionError):
@@ -792,6 +833,9 @@ def _check_file_staleness(filepath: str, task_id: str) -> str | None:
 
 def write_file_tool(path: str, content: str, task_id: str = "default") -> str:
     """Write content to a file."""
+    policy_err = _authorize_file_policy("write", path, task_id)
+    if policy_err:
+        return tool_error(policy_err)
     sensitive_err = _check_sensitive_path(path, task_id)
     if sensitive_err:
         return tool_error(sensitive_err)
@@ -860,6 +904,9 @@ def patch_tool(mode: str = "replace", path: str = None, old_string: str = None,
         for _m in _re.finditer(r'^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+)$', patch, _re.MULTILINE):
             _paths_to_check.append(_m.group(1).strip())
     for _p in _paths_to_check:
+        policy_err = _authorize_file_policy("patch", _p, task_id)
+        if policy_err:
+            return tool_error(policy_err)
         sensitive_err = _check_sensitive_path(_p, task_id)
         if sensitive_err:
             return tool_error(sensitive_err)

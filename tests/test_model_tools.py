@@ -112,6 +112,48 @@ class TestHandleFunctionCall:
         # pre_tool_call does NOT get duration_ms (nothing has run yet).
         assert "duration_ms" not in kwargs_by_hook["pre_tool_call"]
 
+    def test_declared_policy_metadata_can_fail_closed(self, monkeypatch):
+        monkeypatch.setattr(
+            "model_tools.registry.get_policy_metadata",
+            lambda name: {
+                "action_class": "sensitive",
+                "resource_type": "mcp_tool",
+                "audit_level": "normal",
+                "side_effects": ("external MCP tool call",),
+                "disallow_model_origin": True,
+                "toolset": "mcp-demo",
+            },
+        )
+        monkeypatch.setattr(
+            "model_tools.registry.dispatch",
+            lambda *a, **kw: (_ for _ in ()).throw(AssertionError("dispatch must not run")),
+        )
+
+        result = json.loads(handle_function_call("mcp_demo_read", {}, task_id="t1"))
+        assert "error" in result
+        assert "model-originated invocation is not allowed" in result["error"]
+
+    def test_dynamic_provider_tool_missing_policy_metadata_denies_before_dispatch(self, monkeypatch):
+        """Plugin/MCP dynamic tools fail closed if they omit policy metadata."""
+        monkeypatch.setattr(
+            "model_tools.registry.get_policy_metadata",
+            lambda name: {
+                "action_class": None,
+                "resource_type": None,
+                "audit_level": None,
+                "side_effects": None,
+                "disallow_model_origin": None,
+                "toolset": "plugin_example",
+            },
+        )
+        monkeypatch.setattr(
+            "model_tools.registry.dispatch",
+            lambda *a, **kw: (_ for _ in ()).throw(AssertionError("dispatch must not run")),
+        )
+
+        result = json.loads(handle_function_call("plugin_echo", {}, task_id="t1"))
+        assert result == {"error": "⛔ Policy denied tool call: missing policy metadata"}
+
 
 # =========================================================================
 # Agent loop tools

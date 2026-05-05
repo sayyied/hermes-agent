@@ -15,6 +15,7 @@ Usage:
 
 import asyncio
 import dataclasses
+import hashlib
 import inspect
 import json
 import logging
@@ -29,7 +30,7 @@ import time
 from collections import OrderedDict
 from contextvars import copy_context
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Optional, Any, List, Union
 
 # account_usage imports the OpenAI SDK chain (~230 ms). Only needed by
@@ -1104,6 +1105,7 @@ class GatewayRunner:
     _restart_task_started: bool = False
     _restart_detached: bool = False
     _restart_via_service: bool = False
+    _restart_confirm_pending: Dict[str, Dict[str, Any]] = {}
     _stop_task: Optional[asyncio.Task] = None
     _session_model_overrides: Dict[str, Dict[str, str]] = {}
     _session_reasoning_overrides: Dict[str, Dict[str, Any]] = {}
@@ -1177,6 +1179,7 @@ class GatewayRunner:
         self._restart_task_started = False
         self._restart_detached = False
         self._restart_via_service = False
+        self._restart_confirm_pending: Dict[str, Dict[str, Any]] = {}
         self._stop_task: Optional[asyncio.Task] = None
         
         # Track running agents per session for interrupt support
@@ -4858,6 +4861,75 @@ class GatewayRunner:
 
         await adapter.send(source.chat_id, content, metadata=metadata)
 
+    def _gateway_command_policy_denial(self, event: MessageEvent, cmd_def) -> Optional[str]:
+        """Return a denial message when gateway command policy blocks dispatch."""
+        if cmd_def is None:
+            return None
+        try:
+            from agent.policy import (
+                PolicyAction,
+                PolicyRequest,
+                PolicyResource,
+                PolicySubject,
+                audit_policy_decision,
+                authorize_action,
+            )
+            from hermes_cli.commands import get_gateway_command_policy
+            policy = get_gateway_command_policy(cmd_def.name)
+        except Exception as exc:
+            logger.warning("Gateway command policy lookup failed for /%s: %s", cmd_def.name, exc)
+            return f"⛔ Command `/{cmd_def.name}` denied: policy evaluation failed closed."
+
+        if policy is None:
+            logger.warning("Gateway command /%s denied: missing policy metadata", cmd_def.name)
+            return f"⛔ Command `/{cmd_def.name}` denied: missing gateway policy metadata."
+
+        source = event.source
+        platform = source.platform.value if source and source.platform else ""
+        origin = "internal" if getattr(event, "internal", False) else "bot" if source and getattr(source, "is_bot", False) else "user"
+        try:
+            session_key = self._session_key_for_source(source) if source else None
+        except Exception:
+            session_key = None
+        request = PolicyRequest(
+            subject=PolicySubject(
+                origin=origin,
+                platform=platform or None,
+                chat_id=source.chat_id if source else None,
+                thread_id=source.thread_id if source else None,
+                user_id=source.user_id if source else None,
+                session_key=session_key,
+            ),
+            action=PolicyAction(
+                name=f"gateway.command.{cmd_def.name}",
+                action_class=policy.action_class,
+                resource_type=policy.resource_type,
+                side_effects=policy.side_effects,
+            ),
+            resource=PolicyResource(id=cmd_def.name, type=policy.resource_type),
+            context={"command": cmd_def.name},
+            allowed_platforms=policy.allowed_platforms,
+            requires_direct_user=policy.requires_direct_user,
+            requires_confirmation=policy.requires_confirmation,
+            requires_typed_confirmation=policy.requires_typed_confirmation,
+            disallow_model_origin=policy.disallow_model_origin,
+            audit_level=policy.audit_level,
+        )
+        decision = authorize_action(request)
+        if policy.audit_level in {"high", "critical"} or not decision.allow:
+            if not audit_policy_decision(request, decision, hermes_home=_hermes_home):
+                return f"⛔ Command `/{cmd_def.name}` denied: guardrail audit logging failed."
+        if not decision.allow:
+            if decision.reason == "direct user-originated text is required":
+                return f"⛔ Command `/{cmd_def.name}` denied: direct user-originated text is required."
+            if decision.reason == "model-originated invocation is not allowed":
+                return f"⛔ Command `/{cmd_def.name}` denied: model-originated invocations are not allowed."
+            if decision.reason.startswith("platform "):
+                return f"⛔ Command `/{cmd_def.name}` denied: not allowed on {platform or 'this platform'}."
+            return f"⛔ Command `/{cmd_def.name}` denied: {decision.reason}."
+
+        return None
+
     async def _handle_message(self, event: MessageEvent) -> Optional[str]:
         """
         Handle an incoming message from any platform.
@@ -5099,6 +5171,10 @@ class GatewayRunner:
             # clearly moved on.
             _slash_confirm_mod.clear_if_stale(_quick_key)
 
+        _restart_confirmation_result = await self._handle_restart_confirmation_reply(event)
+        if _restart_confirmation_result is not None:
+            return _restart_confirmation_result
+
         # PRIORITY handling when an agent is already running for this session.
         # Default behavior is to interrupt immediately so user text/stop messages
         # are handled with minimal latency.
@@ -5160,9 +5236,6 @@ class GatewayRunner:
                 self._release_running_agent_state(_quick_key)
 
         if _quick_key in self._running_agents:
-            if event.get_command() == "status":
-                return await self._handle_status_command(event)
-
             # Resolve the command once for all early-intercept checks below.
             from hermes_cli.commands import (
                 ACTIVE_SESSION_BYPASS_COMMANDS as _DEDICATED_HANDLERS,
@@ -5170,6 +5243,12 @@ class GatewayRunner:
             )
             _evt_cmd = event.get_command()
             _cmd_def_inner = _resolve_cmd_inner(_evt_cmd) if _evt_cmd else None
+            _policy_denial = self._gateway_command_policy_denial(event, _cmd_def_inner)
+            if _policy_denial:
+                return _policy_denial
+
+            if _cmd_def_inner and _cmd_def_inner.name == "status":
+                return await self._handle_status_command(event)
 
             if _cmd_def_inner and _cmd_def_inner.name == "restart":
                 return await self._handle_restart_command(event)
@@ -5489,6 +5568,10 @@ class GatewayRunner:
                         _cmd_def = _resolve_cmd(command) if command else None
                         canonical = _cmd_def.name if _cmd_def else command
 
+        _policy_denial = self._gateway_command_policy_denial(event, _cmd_def)
+        if _policy_denial:
+            return _policy_denial
+
         # Fire the ``command:<canonical>`` hook for any recognized slash
         # command — built-in OR plugin-registered. Handlers can return a
         # dict with ``{"decision": "deny" | "handled" | "rewrite", ...}``
@@ -5543,6 +5626,10 @@ class GatewayRunner:
                     _cmd_def = _resolve_cmd(command) if command else None
                     canonical = _cmd_def.name if _cmd_def else command
                     break
+
+        _policy_denial = self._gateway_command_policy_denial(event, _cmd_def)
+        if _policy_denial:
+            return _policy_denial
 
         if canonical == "new":
             if self._is_telegram_topic_root_lobby(source):
@@ -7653,28 +7740,145 @@ class GatewayRunner:
         else:
             return "No active task to stop."
 
-    async def _handle_restart_command(self, event: MessageEvent) -> Union[str, EphemeralReply]:
-        """Handle /restart command - drain active work, then restart the gateway."""
-        # Defensive idempotency check: if the previous gateway process
-        # recorded this same /restart (same platform + update_id) and the new
-        # process is seeing it *again*, this is a re-delivery caused by PTB's
-        # graceful-shutdown `get_updates` ACK failing on the way out ("Error
-        # while calling `get_updates` one more time to mark all fetched
-        # updates. Suppressing error to ensure graceful shutdown. When
-        # polling for updates is restarted, updates may be received twice."
-        # in gateway.log).  Ignoring the stale redelivery prevents a
-        # self-perpetuating restart loop where every fresh gateway
-        # re-processes the same /restart command and immediately restarts
-        # again.
-        if self._is_stale_restart_redelivery(event):
-            logger.info(
-                "Ignoring redelivered /restart (platform=%s, update_id=%s) — "
-                "already processed by a previous gateway instance.",
-                event.source.platform.value if event.source and event.source.platform else "?",
-                event.platform_update_id,
-            )
-            return ""
+    def _restart_confirmation_key(self, source: SessionSource) -> str:
+        """Bind restart confirmations to the same gateway session."""
+        return self._session_key_for_source(source)
 
+    def _restart_confirmation_phrase(self) -> str:
+        return "restart hermes-gateway"
+
+    def _restart_policy_request(self, event: MessageEvent):
+        """Build the exact policy request covered by a restart confirmation."""
+        from agent.policy import PolicyAction, PolicyRequest, PolicyResource, PolicySubject
+
+        source = event.source
+        return PolicyRequest(
+            subject=PolicySubject(
+                origin="user",
+                platform=source.platform.value if source and source.platform else None,
+                chat_id=source.chat_id if source else None,
+                thread_id=source.thread_id if source else None,
+                user_id=source.user_id if source else None,
+                session_key=self._restart_confirmation_key(source) if source else None,
+            ),
+            action=PolicyAction(
+                name="gateway.restart",
+                action_class="service_control",
+                resource_type="gateway",
+                side_effects=("drains and restarts gateway service",),
+            ),
+            resource=PolicyResource(id="hermes-gateway.service", type="gateway"),
+            context={"confirmation_phrase": self._restart_confirmation_phrase(), "ttl_seconds": 60},
+            requires_direct_user=True,
+            requires_confirmation=True,
+            requires_typed_confirmation=True,
+            disallow_model_origin=True,
+            audit_level="critical",
+        )
+
+    def _audit_restart_guardrail(self, event: MessageEvent, decision: str, reason: str) -> bool:
+        """Append a guardrail audit record for restart decisions; fail closed on errors."""
+        try:
+            source = event.source
+            log_dir = _hermes_home / "logs"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            record = {
+                "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+                "session_key": self._restart_confirmation_key(source) if source else None,
+                "platform": source.platform.value if source and source.platform else None,
+                "chat_id": source.chat_id if source else None,
+                "thread_id": source.thread_id if source else None,
+                "user_id": source.user_id if source else None,
+                "origin": "gateway",
+                "action": "gateway.restart",
+                "resource": "hermes-gateway.service",
+                "risk_class": "service_control",
+                "decision": decision,
+                "reason": reason,
+                "policy_version": "restart-confirmation-v1",
+            }
+            with (_hermes_home / "logs" / "guardrails-audit.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, sort_keys=True) + "\n")
+            return True
+        except Exception as exc:
+            logger.error("Failed to write restart guardrail audit log: %s", exc)
+            return False
+
+    def _restart_pending_matches_source(self, pending: Dict[str, Any], source: SessionSource) -> bool:
+        platform = source.platform.value if source and source.platform else None
+        return (
+            pending.get("platform") == platform
+            and pending.get("chat_id") == (source.chat_id if source else None)
+            and pending.get("thread_id") == (source.thread_id if source else None)
+            and pending.get("user_id") == (source.user_id if source else None)
+        )
+
+    async def _handle_restart_confirmation_reply(self, event: MessageEvent) -> Optional[Union[str, EphemeralReply]]:
+        """Handle the exact typed phrase that confirms a pending /restart."""
+        source = event.source
+        if source is None:
+            return None
+        pending = self._restart_confirm_pending.get(self._restart_confirmation_key(source))
+        if not pending:
+            return None
+
+        raw = (event.text or "").strip()
+        now = time.time()
+        if now > float(pending.get("expires_at", 0)):
+            self._restart_confirm_pending.pop(self._restart_confirmation_key(source), None)
+            if not self._audit_restart_guardrail(event, "deny", "restart_confirmation_expired"):
+                return "⛔ Restart denied: guardrail audit logging failed."
+            return "⛔ Restart confirmation expired. Send /restart again if you still want to restart."
+
+        if not self._restart_pending_matches_source(pending, source):
+            if not self._audit_restart_guardrail(event, "deny", "restart_confirmation_context_mismatch"):
+                return "⛔ Restart denied: guardrail audit logging failed."
+            return "⛔ Restart denied: confirmation must come from the same user/chat/thread that requested it."
+
+        if raw != pending.get("phrase"):
+            self._restart_confirm_pending.pop(self._restart_confirmation_key(source), None)
+            if not self._audit_restart_guardrail(event, "deny", "restart_confirmation_wrong_phrase"):
+                return "⛔ Restart denied: guardrail audit logging failed."
+            return "⛔ Restart denied: confirmation phrase did not match exactly. Send /restart to request a new confirmation."
+
+        self._restart_confirm_pending.pop(self._restart_confirmation_key(source), None)
+        if not self._audit_restart_guardrail(event, "allow", "restart_confirmation_matched"):
+            return "⛔ Restart denied: guardrail audit logging failed."
+        try:
+            from agent.policy import (
+                audit_policy_decision,
+                authorize_with_grant,
+                consume_policy_grant,
+                create_policy_grant,
+            )
+
+            request = self._restart_policy_request(event)
+            grant = create_policy_grant(
+                request,
+                ttl_seconds=60,
+                max_uses=1,
+                scope="exact",
+                correlation_id=pending.get("correlation_id"),
+            )
+            decision = authorize_with_grant(request, grant)
+            if not audit_policy_decision(
+                request,
+                decision,
+                hermes_home=_hermes_home,
+                extra={"grant_id": grant.grant_id, "grant_scope": grant.scope},
+            ):
+                return "⛔ Restart denied: guardrail audit logging failed."
+            if not decision.allow:
+                return f"⛔ Restart denied: {decision.reason}."
+            if consume_policy_grant(grant, request) is None:
+                return "⛔ Restart denied: scoped approval grant could not be consumed."
+        except Exception as exc:
+            logger.warning("Restart scoped approval policy failed closed: %s", exc)
+            return "⛔ Restart denied: scoped approval policy failed closed."
+        return await self._execute_restart_command(event)
+
+    async def _execute_restart_command(self, event: MessageEvent) -> Union[str, EphemeralReply]:
+        """Perform the actual restart after typed confirmation."""
         if self._restart_requested or self._draining:
             count = self._running_agent_count()
             if count:
@@ -7732,6 +7936,59 @@ class GatewayRunner:
         if active_agents:
             return f"⏳ Draining {active_agents} active agent(s) before restart..."
         return EphemeralReply("♻ Restarting gateway. If you aren't notified within 60 seconds, restart from the console with `hermes gateway restart`.")
+
+    async def _handle_restart_command(self, event: MessageEvent) -> Union[str, EphemeralReply]:
+        """Handle /restart command - require exact typed confirmation first."""
+        # Defensive idempotency check: if the previous gateway process
+        # recorded this same /restart (same platform + update_id) and the new
+        # process is seeing it *again*, this is a re-delivery caused by PTB's
+        # graceful-shutdown `get_updates` ACK failing on the way out.
+        if self._is_stale_restart_redelivery(event):
+            logger.info(
+                "Ignoring redelivered /restart (platform=%s, update_id=%s) — "
+                "already processed by a previous gateway instance.",
+                event.source.platform.value if event.source and event.source.platform else "?",
+                event.platform_update_id,
+            )
+            return ""
+
+        if self._restart_requested or self._draining:
+            count = self._running_agent_count()
+            if count:
+                return f"⏳ Draining {count} active agent(s) before restart..."
+            return EphemeralReply("⏳ Gateway restart already in progress...")
+
+        if not self._audit_restart_guardrail(event, "confirm_required", "restart_requested"):
+            return "⛔ Restart denied: guardrail audit logging failed."
+
+        source = event.source
+        key = self._restart_confirmation_key(source)
+        phrase = self._restart_confirmation_phrase()
+        expires_at = time.time() + 60
+        self._restart_confirm_pending[key] = {
+            "phrase": phrase,
+            "expires_at": expires_at,
+            "platform": source.platform.value if source and source.platform else None,
+            "chat_id": source.chat_id if source else None,
+            "thread_id": source.thread_id if source else None,
+            "user_id": source.user_id if source else None,
+            "correlation_id": hashlib.sha256(f"{key}:{expires_at}:{phrase}".encode()).hexdigest()[:16],
+        }
+
+        active_agents = self._running_agent_count()
+        active_line = f"- Active agents currently running: {active_agents}" if active_agents else "- No active agents are currently running."
+        return (
+            "Restart requested for hermes-gateway.service.\n\n"
+            "Impact:\n"
+            "- Active Telegram/API gateway will drain and restart.\n"
+            "- In-flight agent turns may be interrupted or resumed.\n"
+            f"{active_line}\n"
+            "- Expected downtime: brief.\n"
+            "- New code/config may be loaded.\n\n"
+            "To confirm, reply exactly:\n"
+            f"{phrase}\n\n"
+            "Expires in 60 seconds."
+        )
 
     def _is_stale_restart_redelivery(self, event: MessageEvent) -> bool:
         """Return True if this /restart is a Telegram re-delivery we already handled.

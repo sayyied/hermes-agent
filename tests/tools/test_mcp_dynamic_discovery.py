@@ -35,6 +35,44 @@ class TestRegisterServerTools:
             assert validate_toolset("my_srv") is True
             assert "mcp_my_srv_my_tool" in resolve_toolset("my_srv")
 
+    def test_registered_mcp_tools_get_sensitive_policy_metadata(self, mock_registry):
+        server = MCPServerTask("policy_srv")
+        server._tools = [_make_mcp_tool("write_thing", "desc")]
+        server.session = MagicMock()
+
+        with patch("tools.registry.registry", mock_registry):
+            _register_server_tools("policy_srv", server, {})
+
+        assert mock_registry.get_policy_metadata("mcp_policy_srv_write_thing") == {
+            "action_class": "sensitive",
+            "resource_type": "mcp_tool",
+            "audit_level": "normal",
+            "side_effects": ("external MCP tool call",),
+            "disallow_model_origin": False,
+            "toolset": "mcp-policy_srv",
+        }
+
+    def test_mcp_policy_metadata_honors_explicit_config(self, mock_registry):
+        server = MCPServerTask("policy_srv")
+        server._tools = [_make_mcp_tool("read_thing", "desc")]
+        server.session = MagicMock()
+        cfg = {
+            "policy": {
+                "action_class": "safe_read",
+                "resource_type": "mcp_tool",
+                "audit_level": "none",
+                "side_effects": ["read MCP resource"],
+            }
+        }
+
+        with patch("tools.registry.registry", mock_registry):
+            _register_server_tools("policy_srv", server, cfg)
+
+        metadata = mock_registry.get_policy_metadata("mcp_policy_srv_read_thing")
+        assert metadata["action_class"] == "safe_read"
+        assert metadata["audit_level"] == "none"
+        assert metadata["side_effects"] == ("read MCP resource",)
+
 
 class TestRefreshTools:
     """Tests for MCPServerTask._refresh_tools nuke-and-repave cycle."""

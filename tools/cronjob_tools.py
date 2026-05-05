@@ -256,6 +256,47 @@ def _format_job(job: Dict[str, Any]) -> Dict[str, Any]:
     return result
 
 
+def _authorize_cron_policy(action: str, job_id: Optional[str] = None) -> Optional[str]:
+    """Authorize cron management through the central policy layer."""
+    normalized = (action or "").strip().lower()
+    action_class = "safe_read" if normalized == "list" else "destructive" if normalized == "remove" else "sensitive"
+    audit_level = "none" if action_class == "safe_read" else "high" if action_class == "destructive" else "normal"
+    try:
+        from agent.policy import (
+            PolicyAction,
+            PolicyRequest,
+            PolicyResource,
+            PolicySubject,
+            audit_policy_decision,
+            authorize_action,
+        )
+
+        origin = "cron" if os.getenv("HERMES_CRON_SESSION") else "model"
+        request = PolicyRequest(
+            subject=PolicySubject(origin=origin),
+            action=PolicyAction(
+                name=f"cron.{normalized or 'unknown'}",
+                action_class=action_class,
+                resource_type="cron_job",
+                side_effects=(f"cron action {normalized}",),
+            ),
+            resource=PolicyResource(id=job_id or "new", type="cron_job"),
+            context={"action": normalized, "job_id": job_id},
+            audit_level=audit_level,
+        )
+        decision = authorize_action(request)
+        if audit_level != "none" or not decision.allow:
+            if not audit_policy_decision(request, decision):
+                return "Policy denied cron action: guardrail audit logging failed."
+        if not decision.allow:
+            return f"Policy denied cron action: {decision.reason}"
+    except Exception as exc:
+        logger.warning("Cron policy evaluation failed closed: %s", exc)
+        if action_class in {"sensitive", "destructive", "service_control", "break_glass"}:
+            return "Policy denied cron action: policy evaluation failed closed."
+    return None
+
+
 def cronjob(
     action: str,
     job_id: Optional[str] = None,
@@ -284,6 +325,9 @@ def cronjob(
 
     try:
         normalized = (action or "").strip().lower()
+        policy_error = _authorize_cron_policy(normalized, job_id)
+        if policy_error:
+            return tool_error(policy_error, success=False)
 
         if normalized == "create":
             if not schedule:
@@ -607,7 +651,7 @@ Important safety rule: cron-run sessions should not recursively schedule more cr
             "enabled_toolsets": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "Optional list of toolset names to restrict the job's agent to (e.g. [\"web\", \"terminal\", \"file\", \"delegation\"]). When set, only tools from these toolsets are loaded, significantly reducing input token overhead. When omitted, all default tools are loaded. Infer from the job's prompt — e.g. use \"web\" if it calls web_search, \"terminal\" if it runs scripts, \"file\" if it reads files, \"delegation\" if it calls delegate_task. On update, pass an empty array to clear."
+                "description": "Optional list of toolset names to restrict the job's agent to (e.g. [\"web\", \"terminal\", \"file\"]). When set, only tools from these toolsets are loaded, significantly reducing input token overhead. When omitted, Hermes uses cron's platform defaults: autonomous cron jobs do not get cronjob recursion, cross-platform messaging, clarify, or delegation unless those toolsets are explicitly enabled for the cron platform or set on the job. Infer from the job's prompt — e.g. use \"web\" if it calls web_search, \"terminal\" if it runs scripts, \"file\" if it reads files. On update, pass an empty array to clear."
             },
             "passthrough": {
                 "type": "boolean",

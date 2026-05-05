@@ -147,6 +147,18 @@ _LOOPBACK_HOST_VALUES: frozenset = frozenset({
 })
 
 
+def _extra_accepted_hosts() -> set[str]:
+    """Operator-approved Host aliases for loopback dashboards behind trusted proxies.
+
+    Tailscale Serve terminates HTTPS on the tailnet hostname and proxies to the
+    loopback-bound dashboard. The backend still sees the public tailnet Host
+    header, so allow an explicit comma-separated allowlist while keeping the
+    default DNS-rebinding guard strict.
+    """
+    raw = os.environ.get("HERMES_DASHBOARD_ACCEPT_HOSTS", "")
+    return {h.strip().lower() for h in raw.split(",") if h.strip()}
+
+
 def _is_accepted_host(host_header: str, bound_host: str) -> bool:
     """True if the Host header targets the interface we bound to.
 
@@ -175,6 +187,9 @@ def _is_accepted_host(host_header: str, bound_host: str) -> bool:
     else:
         host_only = h.rsplit(":", 1)[0] if ":" in h else h
     host_only = host_only.lower()
+
+    if host_only in _extra_accepted_hosts():
+        return True
 
     # 0.0.0.0 bind means operator explicitly opted into all-interfaces
     # (requires --insecure per web_server.start_server). No Host-layer
@@ -2905,14 +2920,18 @@ def _ws_client_is_allowed(ws: "WebSocket") -> bool:
     """Check if the WebSocket client IP is acceptable.
 
     Allows loopback always; allows any IP when bound to all-interfaces
-    (--insecure mode, guarded by session token auth).
+    (--insecure mode, guarded by session token auth). If the dashboard is
+    behind a trusted local reverse proxy such as Tailscale Serve, allow proxied
+    WebSocket clients only when explicitly enabled by env var.
     """
     if _is_public_bind():
         return True
     client_host = ws.client.host if ws.client else ""
     if not client_host:
         return True
-    return client_host in _LOOPBACK_HOSTS
+    if client_host in _LOOPBACK_HOSTS:
+        return True
+    return os.environ.get("HERMES_DASHBOARD_TRUST_PROXY_WS", "").lower() in {"1", "true", "yes"}
 
 # Per-channel subscriber registry used by /api/pub (PTY-side gateway → dashboard)
 # and /api/events (dashboard → browser sidebar).  Keyed by an opaque channel id

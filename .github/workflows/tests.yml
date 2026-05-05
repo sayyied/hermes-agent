@@ -21,6 +21,47 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  guardrails:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4
+
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5
+
+      - name: Set up Python 3.11
+        run: uv python install 3.11
+
+      - name: Install dependencies
+        run: |
+          uv venv .venv --python 3.11
+          source .venv/bin/activate
+          uv pip install -e ".[all,dev]"
+
+      - name: Run guardrail regression tests
+        run: |
+          source .venv/bin/activate
+          python -m pytest -q \
+            tests/agent/test_policy.py \
+            tests/gateway/test_gateway_command_policy.py \
+            tests/gateway/test_restart_guardrail.py \
+            tests/tools/test_approval.py \
+            tests/test_model_tools.py::TestHandleFunctionCall::test_declared_policy_metadata_can_fail_closed \
+            tests/test_model_tools.py::TestHandleFunctionCall::test_dynamic_provider_tool_missing_policy_metadata_denies_before_dispatch \
+            tests/run_agent/test_run_agent.py::TestConcurrentToolExecution::test_policy_denied_memory_tool_skips_builtin_memory_mutation \
+            tests/run_agent/test_run_agent.py::TestConcurrentToolExecution::test_memory_policy_exception_fails_closed_before_mutation \
+            tests/run_agent/test_run_agent.py::TestConcurrentToolExecution::test_policy_denied_memory_provider_tool_skips_provider_dispatch \
+            tests/run_agent/test_run_agent.py::TestConcurrentToolExecution::test_sequential_memory_policy_denial_skips_builtin_memory_mutation
+        env:
+          OPENROUTER_API_KEY: ""
+          OPENAI_API_KEY: ""
+          NOUS_API_KEY: ""
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 20

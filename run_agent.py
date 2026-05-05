@@ -9311,12 +9311,122 @@ class AIAgent:
         finally:
             self._executing_tools = False
 
+    def _authorize_agent_level_tool_policy(
+        self,
+        function_name: str,
+        function_args: dict,
+        effective_task_id: str,
+        tool_call_id: Optional[str] = None,
+    ) -> Optional[str]:
+        """Authorize non-registry agent-loop tools through central policy.
+
+        Built-in memory/session tools and external memory-provider tools bypass
+        ``model_tools.handle_function_call()``, so they need an explicit policy
+        adapter at the run-agent execution boundary.
+        """
+        if function_name == "session_search":
+            action_class = "safe_read"
+            resource_type = "session_store"
+            resource_id = "session_search"
+            side_effects: tuple[str, ...] = ()
+            audit_level = "none"
+        elif function_name == "memory":
+            action = str(function_args.get("action") or "").lower()
+            target = str(function_args.get("target") or "memory")
+            mutating = action in {"add", "replace", "remove"}
+            action_class = "sensitive" if mutating else "safe_read"
+            resource_type = "memory_store"
+            resource_id = target
+            side_effects = (f"{action or 'unknown'} persistent memory",) if mutating else ()
+            audit_level = "normal" if mutating else "none"
+        elif self._memory_manager and self._memory_manager.has_tool(function_name):
+            action_class = "sensitive"
+            resource_type = "memory_provider"
+            resource_id = function_name
+            side_effects = ("dispatches external memory provider tool",)
+            audit_level = "normal"
+        else:
+            return None
+
+        try:
+            from agent.policy import (
+                PolicyAction,
+                PolicyRequest,
+                PolicyResource,
+                PolicySubject,
+                audit_policy_decision,
+                authorize_action,
+                policy_tool_error,
+            )
+
+            request = PolicyRequest(
+                subject=PolicySubject(origin="model", session_key=self.session_id),
+                action=PolicyAction(
+                    name=f"agent_tool.{function_name}",
+                    action_class=action_class,
+                    resource_type=resource_type,
+                    side_effects=side_effects,
+                ),
+                resource=PolicyResource(id=resource_id, type=resource_type),
+                context={
+                    "task_id": effective_task_id,
+                    "tool_call_id": tool_call_id,
+                    "arg_keys": sorted(function_args.keys()),
+                },
+                audit_level=audit_level,
+            )
+            decision = authorize_action(request)
+            if audit_level != "none" or not decision.allow:
+                if not audit_policy_decision(request, decision):
+                    return json.dumps({"error": "⛔ Policy denied agent tool: guardrail audit logging failed"}, ensure_ascii=False)
+            if not decision.allow:
+                return json.dumps({"error": policy_tool_error(decision)}, ensure_ascii=False)
+        except Exception as exc:
+            logger.warning("Agent-level tool policy evaluation failed closed for %s: %s", function_name, exc)
+            return json.dumps({"error": "⛔ Policy denied agent tool: policy evaluation failed closed"}, ensure_ascii=False)
+        return None
+
     def _dispatch_delegate_task(self, function_args: dict) -> str:
         """Single call site for delegate_task dispatch.
 
         New DELEGATE_TASK_SCHEMA fields only need to be added here to reach all
         invocation paths (concurrent, sequential, inline).
         """
+        try:
+            from agent.policy import (
+                PolicyAction,
+                PolicyRequest,
+                PolicyResource,
+                PolicySubject,
+                audit_policy_decision,
+                authorize_action,
+                policy_tool_error,
+            )
+
+            request = PolicyRequest(
+                subject=PolicySubject(origin="model", session_key=self.session_id),
+                action=PolicyAction(
+                    name="delegate.task",
+                    action_class="low_risk_write",
+                    resource_type="subagent",
+                    side_effects=("spawns delegated agent context",),
+                ),
+                resource=PolicyResource(id=function_args.get("role") or "leaf", type="subagent"),
+                context={
+                    "has_tasks": bool(function_args.get("tasks")),
+                    "toolsets": function_args.get("toolsets"),
+                    "max_iterations": function_args.get("max_iterations"),
+                },
+                audit_level="none",
+            )
+            decision = authorize_action(request)
+            if not decision.allow:
+                audit_policy_decision(request, decision)
+                return json.dumps({"error": policy_tool_error(decision)}, ensure_ascii=False)
+        except Exception as exc:
+            logger.warning("Delegation policy evaluation failed closed: %s", exc)
+            return json.dumps({"error": "⛔ Policy denied delegation: policy evaluation failed closed"}, ensure_ascii=False)
+
         from tools.delegate_tool import delegate_task as _delegate_task
         return _delegate_task(
             goal=function_args.get("goal"),
@@ -9360,6 +9470,9 @@ class AIAgent:
                 store=self._todo_store,
             )
         elif function_name == "session_search":
+            policy_error = self._authorize_agent_level_tool_policy(function_name, function_args, effective_task_id, tool_call_id)
+            if policy_error:
+                return policy_error
             if not self._session_db:
                 return json.dumps({"success": False, "error": "Session database not available."})
             from tools.session_search_tool import session_search as _session_search
@@ -9371,6 +9484,9 @@ class AIAgent:
                 current_session_id=self.session_id,
             )
         elif function_name == "memory":
+            policy_error = self._authorize_agent_level_tool_policy(function_name, function_args, effective_task_id, tool_call_id)
+            if policy_error:
+                return policy_error
             target = function_args.get("target", "memory")
             from tools.memory_tool import memory_tool as _memory_tool
             result = _memory_tool(
@@ -9396,6 +9512,9 @@ class AIAgent:
                     pass
             return result
         elif self._memory_manager and self._memory_manager.has_tool(function_name):
+            policy_error = self._authorize_agent_level_tool_policy(function_name, function_args, effective_task_id, tool_call_id)
+            if policy_error:
+                return policy_error
             return self._memory_manager.handle_tool_call(function_name, function_args)
         elif function_name == "clarify":
             from tools.clarify_tool import clarify_tool as _clarify_tool
@@ -9963,7 +10082,12 @@ class AIAgent:
                 if self._should_emit_quiet_tool_messages():
                     self._vprint(f"  {_get_cute_tool_message_impl('todo', function_args, tool_duration, result=function_result)}")
             elif function_name == "session_search":
-                if not self._session_db:
+                policy_error = self._authorize_agent_level_tool_policy(
+                    function_name, function_args, effective_task_id, getattr(tool_call, "id", None)
+                )
+                if policy_error:
+                    function_result = policy_error
+                elif not self._session_db:
                     function_result = json.dumps({"success": False, "error": "Session database not available."})
                 else:
                     from tools.session_search_tool import session_search as _session_search
@@ -9978,32 +10102,41 @@ class AIAgent:
                 if self._should_emit_quiet_tool_messages():
                     self._vprint(f"  {_get_cute_tool_message_impl('session_search', function_args, tool_duration, result=function_result)}")
             elif function_name == "memory":
-                target = function_args.get("target", "memory")
-                from tools.memory_tool import memory_tool as _memory_tool
-                function_result = _memory_tool(
-                    action=function_args.get("action"),
-                    target=target,
-                    content=function_args.get("content"),
-                    old_text=function_args.get("old_text"),
-                    store=self._memory_store,
+                policy_error = self._authorize_agent_level_tool_policy(
+                    function_name, function_args, effective_task_id, getattr(tool_call, "id", None)
                 )
-                # Bridge: notify external memory provider of built-in memory writes
-                if self._memory_manager and function_args.get("action") in ("add", "replace"):
-                    try:
-                        self._memory_manager.on_memory_write(
-                            function_args.get("action", ""),
-                            target,
-                            function_args.get("content", ""),
-                            metadata=self._build_memory_write_metadata(
-                                task_id=effective_task_id,
-                                tool_call_id=getattr(tool_call, "id", None),
-                            ),
-                        )
-                    except Exception:
-                        pass
-                tool_duration = time.time() - tool_start_time
-                if self._should_emit_quiet_tool_messages():
-                    self._vprint(f"  {_get_cute_tool_message_impl('memory', function_args, tool_duration, result=function_result)}")
+                if policy_error:
+                    function_result = policy_error
+                    tool_duration = time.time() - tool_start_time
+                    if self._should_emit_quiet_tool_messages():
+                        self._vprint(f"  {_get_cute_tool_message_impl('memory', function_args, tool_duration, result=function_result)}")
+                else:
+                    target = function_args.get("target", "memory")
+                    from tools.memory_tool import memory_tool as _memory_tool
+                    function_result = _memory_tool(
+                        action=function_args.get("action"),
+                        target=target,
+                        content=function_args.get("content"),
+                        old_text=function_args.get("old_text"),
+                        store=self._memory_store,
+                    )
+                    # Bridge: notify external memory provider of built-in memory writes
+                    if self._memory_manager and function_args.get("action") in ("add", "replace"):
+                        try:
+                            self._memory_manager.on_memory_write(
+                                function_args.get("action", ""),
+                                target,
+                                function_args.get("content", ""),
+                                metadata=self._build_memory_write_metadata(
+                                    task_id=effective_task_id,
+                                    tool_call_id=getattr(tool_call, "id", None),
+                                ),
+                            )
+                        except Exception:
+                            pass
+                    tool_duration = time.time() - tool_start_time
+                    if self._should_emit_quiet_tool_messages():
+                        self._vprint(f"  {_get_cute_tool_message_impl('memory', function_args, tool_duration, result=function_result)}")
             elif function_name == "clarify":
                 from tools.clarify_tool import clarify_tool as _clarify_tool
                 function_result = _clarify_tool(
@@ -10065,27 +10198,34 @@ class AIAgent:
             elif self._memory_manager and self._memory_manager.has_tool(function_name):
                 # Memory provider tools (honcho_search, etc.)
                 # These are not in the tool registry — route through MemoryManager.
-                spinner = None
-                if self._should_emit_quiet_tool_messages() and self._should_start_quiet_spinner():
-                    face = random.choice(KawaiiSpinner.get_waiting_faces())
-                    emoji = _get_tool_emoji(function_name)
-                    preview = _build_tool_preview(function_name, function_args) or function_name
-                    spinner = KawaiiSpinner(f"{face} {emoji} {preview}", spinner_type='dots', print_fn=self._print_fn)
-                    spinner.start()
-                _mem_result = None
-                try:
-                    function_result = self._memory_manager.handle_tool_call(function_name, function_args)
-                    _mem_result = function_result
-                except Exception as tool_error:
-                    function_result = json.dumps({"error": f"Memory tool '{function_name}' failed: {tool_error}"})
-                    logger.error("memory_manager.handle_tool_call raised for %s: %s", function_name, tool_error, exc_info=True)
-                finally:
+                policy_error = self._authorize_agent_level_tool_policy(
+                    function_name, function_args, effective_task_id, getattr(tool_call, "id", None)
+                )
+                if policy_error:
+                    function_result = policy_error
                     tool_duration = time.time() - tool_start_time
-                    cute_msg = _get_cute_tool_message_impl(function_name, function_args, tool_duration, result=_mem_result)
-                    if spinner:
-                        spinner.stop(cute_msg)
-                    elif self._should_emit_quiet_tool_messages():
-                        self._vprint(f"  {cute_msg}")
+                else:
+                    spinner = None
+                    if self._should_emit_quiet_tool_messages() and self._should_start_quiet_spinner():
+                        face = random.choice(KawaiiSpinner.get_waiting_faces())
+                        emoji = _get_tool_emoji(function_name)
+                        preview = _build_tool_preview(function_name, function_args) or function_name
+                        spinner = KawaiiSpinner(f"{face} {emoji} {preview}", spinner_type='dots', print_fn=self._print_fn)
+                        spinner.start()
+                    _mem_result = None
+                    try:
+                        function_result = self._memory_manager.handle_tool_call(function_name, function_args)
+                        _mem_result = function_result
+                    except Exception as tool_error:
+                        function_result = json.dumps({"error": f"Memory tool '{function_name}' failed: {tool_error}"})
+                        logger.error("memory_manager.handle_tool_call raised for %s: %s", function_name, tool_error, exc_info=True)
+                    finally:
+                        tool_duration = time.time() - tool_start_time
+                        cute_msg = _get_cute_tool_message_impl(function_name, function_args, tool_duration, result=_mem_result)
+                        if spinner:
+                            spinner.stop(cute_msg)
+                        elif self._should_emit_quiet_tool_messages():
+                            self._vprint(f"  {cute_msg}")
             elif self.quiet_mode:
                 spinner = None
                 if self._should_emit_quiet_tool_messages() and self._should_start_quiet_spinner():

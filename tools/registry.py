@@ -80,12 +80,15 @@ class ToolEntry:
     __slots__ = (
         "name", "toolset", "schema", "handler", "check_fn",
         "requires_env", "is_async", "description", "emoji",
-        "max_result_size_chars",
+        "max_result_size_chars", "policy_action_class", "policy_resource_type",
+        "policy_audit_level", "policy_side_effects", "policy_disallow_model_origin",
     )
 
     def __init__(self, name, toolset, schema, handler, check_fn,
                  requires_env, is_async, description, emoji,
-                 max_result_size_chars=None):
+                 max_result_size_chars=None, policy_action_class=None,
+                 policy_resource_type=None, policy_audit_level=None,
+                 policy_side_effects=None, policy_disallow_model_origin=False):
         self.name = name
         self.toolset = toolset
         self.schema = schema
@@ -96,6 +99,11 @@ class ToolEntry:
         self.description = description
         self.emoji = emoji
         self.max_result_size_chars = max_result_size_chars
+        self.policy_action_class = policy_action_class
+        self.policy_resource_type = policy_resource_type
+        self.policy_audit_level = policy_audit_level
+        self.policy_side_effects = tuple(policy_side_effects or ())
+        self.policy_disallow_model_origin = bool(policy_disallow_model_origin)
 
 
 # ---------------------------------------------------------------------------
@@ -235,6 +243,11 @@ class ToolRegistry:
         description: str = "",
         emoji: str = "",
         max_result_size_chars: int | float | None = None,
+        policy_action_class: str | None = None,
+        policy_resource_type: str | None = None,
+        policy_audit_level: str | None = None,
+        policy_side_effects: tuple[str, ...] | list[str] | None = None,
+        policy_disallow_model_origin: bool = False,
     ):
         """Register a tool.  Called at module-import time by each tool file."""
         with self._lock:
@@ -272,6 +285,11 @@ class ToolRegistry:
                 description=description or schema.get("description", ""),
                 emoji=emoji,
                 max_result_size_chars=max_result_size_chars,
+                policy_action_class=policy_action_class,
+                policy_resource_type=policy_resource_type,
+                policy_audit_level=policy_audit_level,
+                policy_side_effects=policy_side_effects,
+                policy_disallow_model_origin=policy_disallow_model_origin,
             )
             if check_fn and toolset not in self._toolset_checks:
                 self._toolset_checks[toolset] = check_fn
@@ -394,6 +412,25 @@ class ToolRegistry:
         """Return the toolset a tool belongs to, or None."""
         entry = self.get_entry(name)
         return entry.toolset if entry else None
+
+    def get_policy_metadata(self, name: str) -> dict:
+        """Return policy metadata declared by a registered tool.
+
+        Empty values mean the caller should apply its compatibility fallback.
+        Dynamic tool providers such as MCP can populate these fields at
+        registration time so generic dispatch is not forced to guess risk.
+        """
+        entry = self.get_entry(name)
+        if not entry:
+            return {}
+        return {
+            "action_class": entry.policy_action_class,
+            "resource_type": entry.policy_resource_type,
+            "audit_level": entry.policy_audit_level,
+            "side_effects": entry.policy_side_effects,
+            "disallow_model_origin": entry.policy_disallow_model_origin,
+            "toolset": entry.toolset,
+        }
 
     def get_emoji(self, name: str, default: str = "⚡") -> str:
         """Return the emoji for a tool, or *default* if unset."""

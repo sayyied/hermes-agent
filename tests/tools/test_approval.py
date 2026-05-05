@@ -18,6 +18,57 @@ from tools.approval import (
 )
 
 
+class TestHardBlocksPrecedeBypassModes:
+    def test_gateway_restart_blocked_even_with_yolo_env(self, monkeypatch):
+        monkeypatch.setenv("HERMES_YOLO_MODE", "1")
+        result = approval_module.check_all_command_guards(
+            "systemctl --user restart hermes-gateway.service",
+            "local",
+        )
+        assert result["approved"] is False
+        assert "Gateway systemd control" in result["message"]
+
+    def test_gateway_restart_blocked_even_when_approvals_off(self, monkeypatch):
+        monkeypatch.delenv("HERMES_YOLO_MODE", raising=False)
+        monkeypatch.setattr(approval_module, "_get_approval_mode", lambda: "off")
+        result = approval_module.check_all_command_guards(
+            "systemctl --user restart hermes-gateway.service",
+            "local",
+        )
+        assert result["approved"] is False
+        assert "Gateway systemd control" in result["message"]
+
+    def test_profile_gateway_systemd_control_blocked(self, monkeypatch):
+        monkeypatch.setenv("HERMES_YOLO_MODE", "1")
+        for verb in ("stop", "disable", "mask", "kill"):
+            result = approval_module.check_all_command_guards(
+                f"systemctl --user {verb} hermes-gateway-ada.service",
+                "local",
+            )
+            assert result["approved"] is False, verb
+            assert "Gateway systemd control" in result["message"]
+
+    def test_gateway_process_kill_blocked(self, monkeypatch):
+        monkeypatch.setenv("HERMES_YOLO_MODE", "1")
+        commands = [
+            "pkill -f hermes-gateway",
+            "killall hermes-gateway-ada",
+            "kill -TERM $(pgrep -f hermes-gateway)",
+        ]
+        for command in commands:
+            result = approval_module.check_all_command_guards(command, "local")
+            assert result["approved"] is False, command
+            assert "Gateway process kill" in result["message"]
+
+    def test_gateway_status_not_hard_blocked_with_yolo_env(self, monkeypatch):
+        monkeypatch.setenv("HERMES_YOLO_MODE", "1")
+        result = approval_module.check_all_command_guards(
+            "systemctl --user status hermes-gateway.service",
+            "local",
+        )
+        assert result["approved"] is True
+
+
 class TestApprovalModeParsing:
     def test_unquoted_yaml_off_boolean_false_maps_to_off(self):
         with mock_patch("hermes_cli.config.load_config", return_value={"approvals": {"mode": False}}):

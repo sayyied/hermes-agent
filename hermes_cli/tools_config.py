@@ -81,6 +81,15 @@ CONFIGURABLE_TOOLSETS = [
 # but the setup checklist won't pre-select them for first-time users.
 _DEFAULT_OFF_TOOLSETS = {"moa", "homeassistant", "rl", "spotify", "discord", "discord_admin", "video"}
 
+# Additional deny-by-default narrowing for autonomous/non-interactive platform
+# defaults.  Explicit platform_toolsets entries still win; this only affects
+# fresh/unconfigured platform defaults.  Cron runs without a present human, so
+# it should not recursively manage cron, message other chats, ask questions, or
+# spawn subagents unless the user opts those toolsets back in for cron.
+_PLATFORM_DEFAULT_OFF_TOOLSETS: Dict[str, Set[str]] = {
+    "cron": {"cronjob", "messaging", "clarify", "delegation"},
+}
+
 # Platform-scoped toolsets: only appear in the `hermes tools` checklist for
 # these platforms, and only resolve/save for these platforms.  A toolset
 # absent from this map is available on every platform (current behaviour).
@@ -877,6 +886,7 @@ def _get_platform_tools(
         # regressed after #14798 made cron honor per-platform tool config.
         if "homeassistant" in default_off and os.getenv("HASS_TOKEN"):
             default_off.remove("homeassistant")
+        default_off.update(_PLATFORM_DEFAULT_OFF_TOOLSETS.get(platform, set()))
         enabled_toolsets -= default_off
 
     # Recover non-configurable platform toolsets (e.g. discord, feishu_doc,

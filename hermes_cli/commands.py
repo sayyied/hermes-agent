@@ -57,6 +57,21 @@ class CommandDef:
     gateway_config_gate: str | None = None  # config dotpath; when truthy, overrides cli_only for gateway
 
 
+@dataclass(frozen=True)
+class GatewayCommandPolicy:
+    """Policy metadata for gateway-dispatchable slash commands."""
+
+    action_class: str
+    resource_type: str
+    side_effects: tuple[str, ...]
+    allowed_platforms: tuple[str, ...] = ("*",)
+    requires_direct_user: bool = True
+    requires_confirmation: bool = False
+    requires_typed_confirmation: bool = False
+    disallow_model_origin: bool = False
+    audit_level: str = "none"
+
+
 # ---------------------------------------------------------------------------
 # Central registry -- single source of truth
 # ---------------------------------------------------------------------------
@@ -206,6 +221,85 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("quit", "Exit the CLI", "Exit",
                cli_only=True, aliases=("exit",)),
 ]
+
+
+# ---------------------------------------------------------------------------
+# Gateway command policy metadata
+# ---------------------------------------------------------------------------
+
+def _gpolicy(
+    action_class: str,
+    resource_type: str,
+    side_effects: tuple[str, ...] = (),
+    *,
+    requires_confirmation: bool = False,
+    requires_typed_confirmation: bool = False,
+    disallow_model_origin: bool = False,
+    audit_level: str = "none",
+) -> GatewayCommandPolicy:
+    return GatewayCommandPolicy(
+        action_class=action_class,
+        resource_type=resource_type,
+        side_effects=side_effects,
+        requires_confirmation=requires_confirmation,
+        requires_typed_confirmation=requires_typed_confirmation,
+        disallow_model_origin=disallow_model_origin,
+        audit_level=audit_level,
+    )
+
+
+GATEWAY_COMMAND_POLICIES: dict[str, GatewayCommandPolicy] = {
+    # Session and information commands
+    "new": _gpolicy("destructive", "session", ("clears current session context",), disallow_model_origin=True, audit_level="high"),
+    "topic": _gpolicy("sensitive", "session", ("changes Telegram topic/session routing",), disallow_model_origin=True, audit_level="normal"),
+    "retry": _gpolicy("low_risk_write", "session", ("replays last user message",)),
+    "undo": _gpolicy("sensitive", "session", ("removes last conversation exchange",), disallow_model_origin=True, audit_level="normal"),
+    "title": _gpolicy("low_risk_write", "session", ("renames current session",)),
+    "branch": _gpolicy("low_risk_write", "session", ("creates branched session",)),
+    "compress": _gpolicy("sensitive", "session", ("rewrites conversation context summary",), disallow_model_origin=True, audit_level="normal"),
+    "rollback": _gpolicy("destructive", "filesystem", ("may restore checkpointed filesystem state",), disallow_model_origin=True, audit_level="high"),
+    "stop": _gpolicy("sensitive", "agent_run", ("interrupts active agent work",), disallow_model_origin=True, audit_level="normal"),
+    "approve": _gpolicy("sensitive", "approval", ("approves pending dangerous command",), disallow_model_origin=True, audit_level="high"),
+    "deny": _gpolicy("sensitive", "approval", ("denies pending dangerous command",), disallow_model_origin=True, audit_level="normal"),
+    "background": _gpolicy("low_risk_write", "agent_run", ("starts background agent task",)),
+    "agents": _gpolicy("safe_read", "agent_run"),
+    "queue": _gpolicy("low_risk_write", "agent_run", ("queues another agent turn",)),
+    "steer": _gpolicy("low_risk_write", "agent_run", ("injects steering text into active run",)),
+    "goal": _gpolicy("low_risk_write", "session", ("changes standing goal state",)),
+    "status": _gpolicy("safe_read", "session"),
+    "profile": _gpolicy("safe_read", "profile"),
+    "sethome": _gpolicy("sensitive", "delivery_route", ("changes home delivery channel",), disallow_model_origin=True, audit_level="high"),
+    "resume": _gpolicy("low_risk_write", "session", ("switches active session",)),
+    "model": _gpolicy("sensitive", "model_config", ("changes session model/provider",), disallow_model_origin=True, audit_level="normal"),
+    "personality": _gpolicy("low_risk_write", "session", ("changes session personality",)),
+    "verbose": _gpolicy("low_risk_write", "session", ("changes gateway progress display",)),
+    "footer": _gpolicy("low_risk_write", "session", ("changes final-reply footer display",)),
+    "yolo": _gpolicy("sensitive", "approval", ("toggles dangerous-command approval bypass for soft prompts",), disallow_model_origin=True, audit_level="high"),
+    "reasoning": _gpolicy("low_risk_write", "session", ("changes reasoning effort/display",)),
+    "fast": _gpolicy("low_risk_write", "session", ("changes provider priority mode",)),
+    "voice": _gpolicy("low_risk_write", "session", ("changes voice mode",)),
+    "curator": _gpolicy("sensitive", "skills", ("runs or changes skill maintenance state",), disallow_model_origin=True, audit_level="normal"),
+    "kanban": _gpolicy("low_risk_write", "kanban", ("reads or writes collaboration board",)),
+    "reload-mcp": _gpolicy("sensitive", "mcp", ("reloads MCP server configuration",), disallow_model_origin=True, audit_level="normal"),
+    "reload-skills": _gpolicy("sensitive", "skills", ("re-scans installed skills",), disallow_model_origin=True, audit_level="normal"),
+    "xurl": _gpolicy("sensitive", "external_api", ("may post or interact with X/Twitter",), disallow_model_origin=True, audit_level="high"),
+    "commands": _gpolicy("safe_read", "help"),
+    "help": _gpolicy("safe_read", "help"),
+    "restart": _gpolicy("service_control", "gateway", ("drains and restarts gateway service",), requires_confirmation=True, requires_typed_confirmation=True, disallow_model_origin=True, audit_level="critical"),
+    "usage": _gpolicy("safe_read", "usage"),
+    "insights": _gpolicy("safe_read", "usage"),
+    "update": _gpolicy("sensitive", "codebase", ("updates Hermes code and may require restart",), disallow_model_origin=True, audit_level="critical"),
+    "debug": _gpolicy("sensitive", "diagnostics", ("collects and uploads debug report",), disallow_model_origin=True, audit_level="high"),
+    "app": _gpolicy("safe_read", "gateway"),
+}
+
+
+def get_gateway_command_policy(name: str | None) -> GatewayCommandPolicy | None:
+    """Resolve gateway policy metadata for a command name or alias."""
+    cmd = resolve_command(name) if name else None
+    if cmd is None:
+        return None
+    return GATEWAY_COMMAND_POLICIES.get(cmd.name)
 
 
 # ---------------------------------------------------------------------------

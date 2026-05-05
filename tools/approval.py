@@ -122,6 +122,10 @@ BLOCKED_PATTERNS = [
      "Gateway systemd control is HARD BLOCKED. Ask Travis to do this manually."),
     (r'\bsystemctl\s+--user\s+.*\b(stop|restart|disable|mask|kill)\b.*\bhermes',
      "Gateway systemd control is HARD BLOCKED. Ask Travis to do this manually."),
+    (r'\b(?:pkill|killall)\b[^\n]*\bhermes[-_]?gateway\b',
+     "Gateway process kill is HARD BLOCKED. Ask Travis to do this manually."),
+    (r'\bkill\b[^\n]*\$\(\s*pgrep\b[^)]*\bhermes[-_]?gateway\b[^)]*\)',
+     "Gateway process kill is HARD BLOCKED. Ask Travis to do this manually."),
 ]
 
 # =========================================================================
@@ -381,6 +385,70 @@ def detect_dangerous_command(command: str) -> tuple:
             pattern_key = description
             return (True, pattern_key, description)
     return (False, None, None)
+
+
+def _authorize_terminal_policy(
+    command: str,
+    action_class: str,
+    reason: str,
+    *,
+    allow: bool,
+    audit_level: str = "none",
+) -> dict | None:
+    """Route terminal-command decisions through the central policy layer.
+
+    Existing approval semantics remain in this module; the central policy layer
+    supplies the canonical request/decision shape and fail-closed audit behavior.
+    """
+    try:
+        from agent.policy import (
+            PolicyAction,
+            PolicyRequest,
+            PolicyResource,
+            PolicySubject,
+            audit_policy_decision,
+            authorize_action,
+        )
+
+        origin = "cron" if os.getenv("HERMES_CRON_SESSION") else "user" if (os.getenv("HERMES_INTERACTIVE") or os.getenv("HERMES_GATEWAY_SESSION")) else "model"
+        request = PolicyRequest(
+            subject=PolicySubject(origin=origin, session_key=get_current_session_key()),
+            action=PolicyAction(
+                name="terminal.execute",
+                action_class=action_class,
+                resource_type="command",
+                side_effects=(reason,),
+            ),
+            resource=PolicyResource(id=command[:200], type="command"),
+            context={"command": command[:500], "terminal_reason": reason},
+            audit_level=audit_level,
+        )
+        decision = authorize_action(request)
+        if allow and not decision.allow:
+            return {"approved": False, "message": f"⛔ BLOCKED: {decision.reason}"}
+        if not allow:
+            decision = type(decision)(
+                allow=False,
+                risk=decision.risk,
+                reason=reason,
+                audit_level=decision.audit_level,
+                requires_confirmation=decision.requires_confirmation,
+                requires_typed_confirmation=decision.requires_typed_confirmation,
+                confirmation_phrase=decision.confirmation_phrase,
+                requires_step_up=decision.requires_step_up,
+                requires_human_approval=decision.requires_human_approval,
+                ttl_seconds=decision.ttl_seconds,
+                fail_closed=True,
+                policy_version=decision.policy_version,
+            )
+        if audit_level in {"high", "critical"} or not decision.allow:
+            if not audit_policy_decision(request, decision):
+                return {"approved": False, "message": "⛔ BLOCKED: guardrail audit logging failed"}
+    except Exception as exc:
+        logger.warning("Terminal policy evaluation failed closed: %s", exc)
+        if action_class in {"sensitive", "service_control", "destructive", "break_glass"}:
+            return {"approved": False, "message": "⛔ BLOCKED: policy evaluation failed closed"}
+    return None
 
 
 # =========================================================================
@@ -835,17 +903,38 @@ def check_dangerous_command(command: str, env_type: str,
     is_hardline, hardline_desc = detect_hardline_command(command)
     if is_hardline:
         logger.warning("Hardline block: %s (command: %s)", hardline_desc, command[:200])
+        policy_result = _authorize_terminal_policy(
+            command,
+            "destructive",
+            hardline_desc,
+            allow=False,
+            audit_level="critical",
+        )
+        if policy_result:
+            return policy_result
         return _hardline_block_result(hardline_desc)
 
-    # --yolo: bypass all approval prompts. Gateway /yolo is session-scoped;
+    # Hard-blocked commands — never approved, never prompted.
+    # This must run BEFORE yolo/session bypass; yolo can skip soft approval
+    # prompts, but it cannot authorize gateway/service-control operations
+    # that Travis has designated as hard blocks.
+    is_blocked, block_reason = detect_blocked_command(command)
+    if is_blocked:
+        policy_result = _authorize_terminal_policy(
+            command,
+            "service_control",
+            block_reason,
+            allow=False,
+            audit_level="critical",
+        )
+        if policy_result:
+            return policy_result
+        return {"approved": False, "message": f"⛔ BLOCKED: {block_reason}"}
+
+    # --yolo: bypass soft approval prompts. Gateway /yolo is session-scoped;
     # CLI --yolo remains process-scoped via the env var for local use.
     if is_truthy_value(os.getenv("HERMES_YOLO_MODE")) or is_current_session_yolo_enabled():
         return {"approved": True, "message": None}
-
-    # Hard-blocked commands — never approved, never prompted
-    is_blocked, block_reason = detect_blocked_command(command)
-    if is_blocked:
-        return {"approved": False, "message": f"⛔ BLOCKED: {block_reason}"}
 
     is_dangerous, pattern_key, description = detect_dangerous_command(command)
     if not is_dangerous:
@@ -964,18 +1053,38 @@ def check_all_command_guards(command: str, env_type: str,
     is_hardline, hardline_desc = detect_hardline_command(command)
     if is_hardline:
         logger.warning("Hardline block: %s (command: %s)", hardline_desc, command[:200])
+        policy_result = _authorize_terminal_policy(
+            command,
+            "destructive",
+            hardline_desc,
+            allow=False,
+            audit_level="critical",
+        )
+        if policy_result:
+            return policy_result
         return _hardline_block_result(hardline_desc)
 
-    # --yolo or approvals.mode=off: bypass all approval prompts.
+    # Hard-blocked commands — never approved, never prompted.
+    # This must run BEFORE yolo/off; yolo/off only bypass soft approval
+    # prompts, not hard policy blocks such as gateway service control.
+    is_blocked, block_reason = detect_blocked_command(command)
+    if is_blocked:
+        policy_result = _authorize_terminal_policy(
+            command,
+            "service_control",
+            block_reason,
+            allow=False,
+            audit_level="critical",
+        )
+        if policy_result:
+            return policy_result
+        return {"approved": False, "message": f"⛔ BLOCKED: {block_reason}"}
+
+    # --yolo or approvals.mode=off: bypass soft approval prompts.
     # Gateway /yolo is session-scoped; CLI --yolo remains process-scoped.
     approval_mode = _get_approval_mode()
     if is_truthy_value(os.getenv("HERMES_YOLO_MODE")) or is_current_session_yolo_enabled() or approval_mode == "off":
         return {"approved": True, "message": None}
-
-    # Hard-blocked commands — never approved, never prompted
-    is_blocked, block_reason = detect_blocked_command(command)
-    if is_blocked:
-        return {"approved": False, "message": f"⛔ BLOCKED: {block_reason}"}
 
     is_cli = os.getenv("HERMES_INTERACTIVE")
     is_gateway = os.getenv("HERMES_GATEWAY_SESSION")

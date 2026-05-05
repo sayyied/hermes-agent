@@ -119,6 +119,32 @@ def test_get_platform_tools_homeassistant_toolset_off_for_cron_when_hass_token_m
     assert "homeassistant" not in cron_enabled
 
 
+def test_get_platform_tools_cron_default_is_least_privilege():
+    """Autonomous cron defaults should not include recursive/user-present tools."""
+    enabled = _get_platform_tools({}, "cron")
+
+    assert "cronjob" not in enabled
+    assert "messaging" not in enabled
+    assert "clarify" not in enabled
+    assert "delegation" not in enabled
+    assert "terminal" in enabled
+    assert "file" in enabled
+    assert "web" in enabled
+
+
+def test_get_platform_tools_cron_explicit_config_can_opt_into_narrowed_tools():
+    """The default deny only affects unconfigured cron; explicit config wins."""
+    config = {"platform_toolsets": {"cron": ["web", "cronjob", "messaging", "delegation"]}}
+
+    enabled = _get_platform_tools(config, "cron")
+
+    assert "web" in enabled
+    assert "cronjob" in enabled
+    assert "messaging" in enabled
+    assert "delegation" in enabled
+    assert "clarify" not in enabled
+
+
 def test_get_platform_tools_preserves_explicit_empty_selection():
     config = {"platform_toolsets": {"cli": []}}
 

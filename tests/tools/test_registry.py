@@ -47,6 +47,29 @@ class TestRegisterAndDispatch:
         result = json.loads(reg.dispatch("echo", {"msg": "hi"}))
         assert result == {"msg": "hi"}
 
+    def test_policy_metadata_round_trip(self):
+        reg = ToolRegistry()
+        reg.register(
+            name="mcp_demo_tool",
+            toolset="mcp-demo",
+            schema=_make_schema("mcp_demo_tool"),
+            handler=_dummy_handler,
+            policy_action_class="sensitive",
+            policy_resource_type="mcp_tool",
+            policy_audit_level="normal",
+            policy_side_effects=("external MCP tool call",),
+            policy_disallow_model_origin=True,
+        )
+
+        assert reg.get_policy_metadata("mcp_demo_tool") == {
+            "action_class": "sensitive",
+            "resource_type": "mcp_tool",
+            "audit_level": "normal",
+            "side_effects": ("external MCP tool call",),
+            "disallow_model_origin": True,
+            "toolset": "mcp-demo",
+        }
+
 
 class TestGetDefinitions:
     def test_returns_openai_format(self):
