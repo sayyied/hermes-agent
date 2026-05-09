@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Eternal Speak AI Tutor Drift Check",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "passes",
+    "blocking_reasons",
+    "warnings",
+    "recommended_action"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string"
+    },
+    "passes": {
+      "type": "boolean"
+    },
+    "blocking_reasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "recommended_action": {
+      "type": "string",
+      "enum": [
+        "show",
+        "revise",
+        "fallback",
+        "human_review",
+        "block"
+      ]
+    }
+  }
+}

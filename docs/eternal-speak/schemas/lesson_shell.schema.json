@@ -1,0 +1,352 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://eternalspeak.local/schemas/eternal_speak_lesson_shell.schema.json",
+  "title": "Eternal Speak Lesson Shell",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][A-Za-z0-9_.-]+)?$"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*__[a-z][a-z0-9_]*__l[0-9]{3}$"
+    },
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "planned",
+        "canonical_seed",
+        "review_ready",
+        "in_review",
+        "approved",
+        "published",
+        "deprecated",
+        "blocked"
+      ]
+    },
+    "program_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+    },
+    "track_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+    },
+    "stage_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+    },
+    "unit_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+    },
+    "sequence_index": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "title_working": {
+      "type": "string"
+    },
+    "can_do_objectives": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+      },
+      "uniqueItems": true
+    },
+    "grammar_targets": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+      },
+      "uniqueItems": true
+    },
+    "vocabulary_sets": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+      },
+      "uniqueItems": true
+    },
+    "pronunciation_targets": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+      },
+      "uniqueItems": true
+    },
+    "listening_input_specs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+      },
+      "uniqueItems": true
+    },
+    "speaking_output_specs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+      },
+      "uniqueItems": true
+    },
+    "reading_writing_tasks": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+      },
+      "uniqueItems": true
+    },
+    "culture_register_notes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+      },
+      "uniqueItems": true
+    },
+    "slang_register_items": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+      },
+      "uniqueItems": true
+    },
+    "activity_slots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "slot",
+          "template_id",
+          "required"
+        ],
+        "properties": {
+          "slot": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+          },
+          "template_id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "notes": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "srs_generation_policy": {
+      "type": "string",
+      "enum": [
+        "none",
+        "generate_from_approved_original_content_only",
+        "manual_review_required"
+      ]
+    },
+    "assessment_rubric_id": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "mastery_threshold": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "completion",
+        "retry_policy"
+      ],
+      "properties": {
+        "completion": {
+          "type": "string"
+        },
+        "comprehension": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "speaking": {
+          "type": "string"
+        },
+        "retry_policy": {
+          "type": "string"
+        }
+      }
+    },
+    "offline_assets_required": {
+      "type": "object",
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "source_record_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "review_state": {
+      "type": "string",
+      "enum": [
+        "not_started",
+        "draft",
+        "review_ready",
+        "in_review",
+        "changes_requested",
+        "approved",
+        "blocked",
+        "published",
+        "deprecated"
+      ]
+    },
+    "human_reviewer_roles": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][A-Za-z0-9_.-]+)?$"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "slug",
+    "status",
+    "program_id",
+    "track_id",
+    "stage_id",
+    "unit_id",
+    "sequence_index",
+    "title_working",
+    "can_do_objectives",
+    "grammar_targets",
+    "vocabulary_sets",
+    "pronunciation_targets",
+    "listening_input_specs",
+    "speaking_output_specs",
+    "activity_slots",
+    "srs_generation_policy",
+    "mastery_threshold",
+    "offline_assets_required",
+    "source_record_ids",
+    "review_state",
+    "version"
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][A-Za-z0-9_.-]+)?$"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "planned",
+        "canonical_seed",
+        "review_ready",
+        "in_review",
+        "approved",
+        "published",
+        "deprecated",
+        "blocked"
+      ]
+    },
+    "refList": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+      },
+      "uniqueItems": true
+    },
+    "stringList": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "sourceLicenseStatus": {
+      "type": "string",
+      "enum": [
+        "original_internal",
+        "licensed",
+        "public_domain",
+        "creative_commons_reviewed",
+        "inspiration_only_unless_licensed",
+        "not_licensed_for_content_reuse",
+        "unknown_block_publish",
+        "needs_legal_review"
+      ]
+    },
+    "reviewState": {
+      "type": "string",
+      "enum": [
+        "not_started",
+        "draft",
+        "review_ready",
+        "in_review",
+        "changes_requested",
+        "approved",
+        "blocked",
+        "published",
+        "deprecated"
+      ]
+    },
+    "cefrBand": {
+      "type": "string",
+      "enum": [
+        "pre_a",
+        "a1",
+        "a2",
+        "b1",
+        "b2",
+        "c1",
+        "c2",
+        "post_b2_to_c",
+        "alumni",
+        "mixed"
+      ]
+    }
+  }
+}

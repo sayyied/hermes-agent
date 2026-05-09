@@ -2703,6 +2703,14 @@ class BasePlatformAdapter(ABC):
         
         # Start continuous typing indicator (refreshes every 2 seconds)
         _thread_metadata = {"thread_id": event.source.thread_id} if event.source.thread_id else None
+        if _thread_metadata and event.source.platform == Platform.TELEGRAM:
+            _raw = getattr(event, "raw_message", None)
+            _direct_topic = getattr(_raw, "direct_messages_topic", None)
+            _direct_topic_id = getattr(_direct_topic, "topic_id", None)
+            if _direct_topic_id is not None and str(_direct_topic_id) == str(event.source.thread_id):
+                _thread_metadata["telegram_topic_kind"] = "direct_messages_topic"
+            else:
+                _thread_metadata["telegram_topic_kind"] = "message_thread_id"
         _keep_typing_kwargs = {"metadata": _thread_metadata}
         try:
             _keep_typing_sig = inspect.signature(self._keep_typing)

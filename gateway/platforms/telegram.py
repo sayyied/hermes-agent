@@ -350,14 +350,52 @@ class TelegramAdapter(BasePlatformAdapter):
         return str(thread_id) if thread_id is not None else None
 
     @classmethod
+    def _is_private_chat_id(cls, chat_id: Optional[str]) -> bool:
+        """Return True for Telegram private/DM chat IDs.
+
+        Telegram private chat IDs are positive integers. Groups, supergroups,
+        and channels are negative. Private chat topics (Bot API
+        ``direct_messages_topic_id``) must not be sent as forum
+        ``message_thread_id`` values or Telegram rejects them with
+        "message thread not found" and the adapter falls back to the root DM.
+        """
+        try:
+            return int(str(chat_id)) > 0
+        except (TypeError, ValueError):
+            return False
+
+    @classmethod
     def _message_thread_id_for_send(cls, thread_id: Optional[str]) -> Optional[int]:
         if not thread_id or str(thread_id) == cls._GENERAL_TOPIC_THREAD_ID:
             return None
         return int(thread_id)
 
     @classmethod
-    def _message_thread_id_for_typing(cls, thread_id: Optional[str]) -> Optional[int]:
-        if not thread_id:
+    def _topic_kwargs_for_send(
+        cls,
+        chat_id: Optional[str],
+        thread_id: Optional[str],
+        topic_kind: Optional[str] = None,
+    ) -> Dict[str, Optional[int]]:
+        """Build Telegram topic kwargs for sends.
+
+        Bot-created forum topics use ``message_thread_id`` even inside private
+        bot chats. Telegram client direct-message topics arrive inbound as
+        ``direct_messages_topic.topic_id`` and must be sent with
+        ``direct_messages_topic_id`` if the Bot API accepts them. Do not infer
+        the topic type from the positive/negative chat id; private chats can
+        contain both Bot API forum-topic IDs and client direct-message-topic IDs.
+        """
+        if not thread_id or str(thread_id) == cls._GENERAL_TOPIC_THREAD_ID:
+            return {"message_thread_id": None, "direct_messages_topic_id": None}
+        topic_id = int(thread_id)
+        if topic_kind == "direct_messages_topic":
+            return {"message_thread_id": None, "direct_messages_topic_id": topic_id}
+        return {"message_thread_id": topic_id, "direct_messages_topic_id": None}
+
+    @classmethod
+    def _message_thread_id_for_typing(cls, thread_id: Optional[str], chat_id: Optional[str] = None) -> Optional[int]:
+        if not thread_id or cls._is_private_chat_id(chat_id):
             return None
         return int(thread_id)
 
@@ -1218,6 +1256,7 @@ class TelegramAdapter(BasePlatformAdapter):
             
             message_ids = []
             thread_id = self._metadata_thread_id(metadata)
+            topic_kind = (metadata or {}).get("telegram_topic_kind")
             
             try:
                 from telegram.error import NetworkError as _NetErr
@@ -1237,7 +1276,7 @@ class TelegramAdapter(BasePlatformAdapter):
             for i, chunk in enumerate(chunks):
                 should_thread = self._should_thread_reply(reply_to, i)
                 reply_to_id = int(reply_to) if should_thread else None
-                effective_thread_id = self._message_thread_id_for_send(thread_id)
+                effective_topic_kwargs = self._topic_kwargs_for_send(chat_id, thread_id, topic_kind)
 
                 msg = None
                 for _send_attempt in range(3):
@@ -1249,7 +1288,7 @@ class TelegramAdapter(BasePlatformAdapter):
                                 text=chunk,
                                 parse_mode=ParseMode.MARKDOWN_V2,
                                 reply_to_message_id=reply_to_id,
-                                message_thread_id=effective_thread_id,
+                                **effective_topic_kwargs,
                                 **self._link_preview_kwargs(),
                             )
                         except Exception as md_error:
@@ -1262,7 +1301,7 @@ class TelegramAdapter(BasePlatformAdapter):
                                     text=plain_chunk,
                                     parse_mode=None,
                                     reply_to_message_id=reply_to_id,
-                                    message_thread_id=effective_thread_id,
+                                    **effective_topic_kwargs,
                                     **self._link_preview_kwargs(),
                                 )
                             else:
@@ -1274,15 +1313,20 @@ class TelegramAdapter(BasePlatformAdapter):
                         # (not transient network issues). Detect and handle
                         # specific cases instead of blindly retrying.
                         if _BadReq and isinstance(send_err, _BadReq):
-                            if self._is_thread_not_found_error(send_err) and effective_thread_id is not None:
-                                # Thread doesn't exist — retry without
-                                # message_thread_id so the message still
-                                # reaches the chat.
+                            if self._is_thread_not_found_error(send_err) and (
+                                effective_topic_kwargs.get("message_thread_id") is not None
+                                or effective_topic_kwargs.get("direct_messages_topic_id") is not None
+                            ):
+                                # Thread/topic doesn't exist — retry without
+                                # topic kwargs so the message still reaches the
+                                # chat.
                                 logger.warning(
-                                    "[%s] Thread %s not found, retrying without message_thread_id",
-                                    self.name, effective_thread_id,
+                                    "[%s] Topic %s not found, retrying without topic routing",
+                                    self.name,
+                                    effective_topic_kwargs.get("message_thread_id")
+                                    or effective_topic_kwargs.get("direct_messages_topic_id"),
                                 )
-                                effective_thread_id = None
+                                effective_topic_kwargs = {"message_thread_id": None, "direct_messages_topic_id": None}
                                 continue
                             err_lower = str(send_err).lower()
                             if "message to be replied not found" in err_lower and reply_to_id is not None:
@@ -2542,7 +2586,7 @@ class TelegramAdapter(BasePlatformAdapter):
         if self._bot:
             try:
                 _typing_thread = self._metadata_thread_id(metadata)
-                message_thread_id = self._message_thread_id_for_typing(_typing_thread)
+                message_thread_id = self._message_thread_id_for_typing(_typing_thread, chat_id)
                 try:
                     await self._bot.send_chat_action(
                         chat_id=int(chat_id),
@@ -3574,8 +3618,18 @@ class TelegramAdapter(BasePlatformAdapter):
         elif chat.type == ChatType.CHANNEL:
             chat_type = "channel"
 
-        # Resolve DM topic name and skill binding
+        # Resolve topic id and skill binding.
+        #
+        # Telegram exposes group/forum topics as ``message_thread_id`` but
+        # private direct-message topics as ``direct_messages_topic.topic_id``
+        # (PTB >= 22).  If we only read ``message_thread_id`` for DMs, incoming
+        # private-topic messages collapse into the root DM session and outbound
+        # replies lose the direct_messages_topic_id routing target.
         thread_id_raw = message.message_thread_id
+        direct_topic = getattr(message, "direct_messages_topic", None)
+        direct_topic_id = getattr(direct_topic, "topic_id", None)
+        if chat_type == "dm" and direct_topic_id is not None:
+            thread_id_raw = direct_topic_id
         thread_id_str = str(thread_id_raw) if thread_id_raw is not None else None
         if chat_type == "group" and thread_id_str is None and getattr(chat, "is_forum", False):
             thread_id_str = self._GENERAL_TOPIC_THREAD_ID

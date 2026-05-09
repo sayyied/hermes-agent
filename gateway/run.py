@@ -2921,15 +2921,13 @@ class GatewayRunner:
         return current != self._boot_git_sha
 
     def _trigger_stale_code_restart(self) -> None:
-        """Idempotently kick off a graceful restart after stale-code detection.
+        """Deprecated stale-code restart hook; direct restarts are suppressed.
 
-        Runs at most once per process.  The restart request goes through
-        the normal drain path so in-flight agent turns finish before the
-        process exits; the service manager (systemd / launchd / detached
-        profile watcher) then respawns with fresh code.  On manual
-        ``hermes gateway run`` installs without a supervisor, the
-        process exits and the user must restart by hand — but they get a
-        user-visible message telling them so.
+        Stale-code detection is still useful, but gateway lifecycle guardrails
+        require a direct typed user confirmation and central policy grant before
+        the restart executor may be called.  This method is intentionally safe
+        if any legacy/internal caller reaches it: it records that stale code was
+        seen and logs the condition, but it never restarts the gateway.
         """
         if self._stale_code_restart_triggered:
             return
@@ -2941,15 +2939,11 @@ class GatewayRunner:
             pass
         logger.warning(
             "Stale-code self-check: git HEAD moved since gateway boot "
-            "(boot=%s, current=%s) — requesting graceful restart. "
+            "(boot=%s, current=%s) — restart requires typed user approval. "
             "See Issue #17648.",
             (self._boot_git_sha or "?")[:12],
             (current_sha or "?")[:12],
         )
-        try:
-            self.request_restart(detached=False, via_service=True)
-        except Exception as exc:
-            logger.error("Stale-code restart request failed: %s", exc)
 
     async def start(self) -> bool:
         """
@@ -4954,15 +4948,9 @@ class GatewayRunner:
         # request_restart() no-ops after the first call.
         try:
             if self._detect_stale_code():
-                self._trigger_stale_code_restart()
-                # Acknowledge to the user so they don't see a silent
-                # drop; the gateway will be back up in a moment via the
-                # service manager / profile-watcher respawn.
-                return (
-                    "⟳ Gateway code was updated in the background — "
-                    "restarting this gateway so your next message runs "
-                    "on the new code. Please retry in a moment."
-                )
+                _stale_result = await self._handle_stale_code_detected(event)
+                if _stale_result is not None:
+                    return _stale_result
         except Exception as _stale_exc:
             logger.debug("Stale-code self-check failed: %s", _stale_exc)
 
@@ -7776,6 +7764,136 @@ class GatewayRunner:
             audit_level="critical",
         )
 
+    def _stale_code_restart_policy_request(self, event: MessageEvent, pending: Optional[Dict[str, Any]] = None):
+        """Build the exact policy request covered by stale-code restart confirmation."""
+        from agent.policy import PolicyAction, PolicyRequest, PolicyResource, PolicySubject
+
+        source = event.source
+        current_sha = None
+        try:
+            current_sha = self._current_git_sha_cached()
+        except Exception:
+            current_sha = None
+        if pending:
+            current_sha = pending.get("current_git_sha") or current_sha
+        boot_sha = (pending or {}).get("boot_git_sha") or self._boot_git_sha
+        return PolicyRequest(
+            subject=PolicySubject(
+                origin="user",
+                platform=source.platform.value if source and source.platform else None,
+                chat_id=source.chat_id if source else None,
+                thread_id=source.thread_id if source else None,
+                user_id=source.user_id if source else None,
+                session_key=self._restart_confirmation_key(source) if source else None,
+            ),
+            action=PolicyAction(
+                name="gateway.restart.stale_code",
+                action_class="service_control",
+                resource_type="gateway",
+                side_effects=("drains and restarts gateway service after stale-code detection",),
+            ),
+            resource=PolicyResource(id="hermes-gateway.service", type="gateway"),
+            context={
+                "confirmation_phrase": self._restart_confirmation_phrase(),
+                "ttl_seconds": 60,
+                "reason": "stale_code_detected",
+                "boot_git_sha": boot_sha,
+                "current_git_sha": current_sha,
+            },
+            requires_direct_user=True,
+            requires_confirmation=True,
+            requires_typed_confirmation=True,
+            disallow_model_origin=True,
+            audit_level="critical",
+        )
+
+    def _restart_policy_request_for_pending(self, event: MessageEvent, pending: Dict[str, Any]):
+        """Select the policy request that matches a pending restart confirmation."""
+        if pending.get("action_name") == "gateway.restart.stale_code" or pending.get("kind") == "stale_code_restart":
+            return self._stale_code_restart_policy_request(event, pending)
+        return self._restart_policy_request(event)
+
+    async def _handle_stale_code_detected(self, event: MessageEvent) -> Optional[Union[str, EphemeralReply]]:
+        """Prompt for typed approval instead of restarting on stale-code detection."""
+        source = event.source
+        current_sha = None
+        try:
+            current_sha = self._current_git_sha_cached()
+        except Exception:
+            current_sha = None
+        logger.warning(
+            "Stale-code self-check: git HEAD moved since gateway boot "
+            "(boot=%s, current=%s) — restart requires typed user approval.",
+            (self._boot_git_sha or "?")[:12],
+            (current_sha or "?")[:12],
+        )
+        if source is None:
+            return "⛔ Gateway code changed since boot, but restart requires direct user approval. No restart was performed."
+
+        key = self._restart_confirmation_key(source)
+        phrase = self._restart_confirmation_phrase()
+        pending = self._restart_confirm_pending.get(key)
+        now = time.time()
+        if pending and pending.get("kind") == "stale_code_restart":
+            if now <= float(pending.get("expires_at", 0)) and self._restart_pending_matches_source(pending, source):
+                # Let the normal confirmation handler consume exact/wrong replies.
+                return None
+            self._restart_confirm_pending.pop(key, None)
+
+        try:
+            from agent.policy import audit_policy_decision, authorize_action
+
+            request = self._stale_code_restart_policy_request(event, {
+                "boot_git_sha": self._boot_git_sha,
+                "current_git_sha": current_sha,
+            })
+            decision = authorize_action(request)
+            if not audit_policy_decision(
+                request,
+                decision,
+                hermes_home=_hermes_home,
+                extra={"reason": "stale_code_restart_confirmation_required"},
+            ):
+                return "⛔ Gateway restart denied: guardrail audit logging failed. No restart was performed."
+            if not decision.allow:
+                return f"⛔ Gateway restart denied: {decision.reason}. No restart was performed."
+        except Exception as exc:
+            logger.warning("Stale-code restart policy failed closed before confirmation: %s", exc)
+            return "⛔ Gateway restart denied: stale-code restart policy failed closed. No restart was performed."
+
+        expires_at = now + 60
+        self._restart_confirm_pending[key] = {
+            "kind": "stale_code_restart",
+            "action_name": "gateway.restart.stale_code",
+            "phrase": phrase,
+            "expires_at": expires_at,
+            "platform": source.platform.value if source and source.platform else None,
+            "chat_id": source.chat_id if source else None,
+            "thread_id": source.thread_id if source else None,
+            "user_id": source.user_id if source else None,
+            "correlation_id": hashlib.sha256(f"stale:{key}:{expires_at}:{phrase}:{current_sha}".encode()).hexdigest()[:16],
+            "boot_git_sha": self._boot_git_sha,
+            "current_git_sha": current_sha,
+            "reason": "stale_code_detected",
+        }
+        active_agents = self._running_agent_count()
+        active_line = f"- Active agents currently running: {active_agents}" if active_agents else "- No active agents are currently running."
+        return (
+            "Gateway code changed since this gateway booted.\n\n"
+            "Reason:\n"
+            f"- boot HEAD: {(self._boot_git_sha or '?')[:12]}\n"
+            f"- current HEAD: {(current_sha or '?')[:12]}\n\n"
+            "A restart is recommended so the gateway loads the new code, but guardrails require your explicit approval.\n\n"
+            "Impact:\n"
+            "- Active Telegram/API gateway will drain and restart.\n"
+            "- In-flight agent turns may be interrupted or resumed.\n"
+            f"{active_line}\n"
+            "- Expected downtime: brief.\n\n"
+            "To approve, reply exactly:\n"
+            f"{phrase}\n\n"
+            "Expires in 60 seconds."
+        )
+
     def _audit_restart_guardrail(self, event: MessageEvent, decision: str, reason: str) -> bool:
         """Append a guardrail audit record for restart decisions; fail closed on errors."""
         try:
@@ -7852,7 +7970,7 @@ class GatewayRunner:
                 create_policy_grant,
             )
 
-            request = self._restart_policy_request(event)
+            request = self._restart_policy_request_for_pending(event, pending)
             grant = create_policy_grant(
                 request,
                 ttl_seconds=60,
@@ -13032,6 +13150,14 @@ class GatewayRunner:
 
         if source.thread_id:
             _thread_metadata: Optional[Dict[str, Any]] = {"thread_id": source.thread_id}
+            if source.platform == Platform.TELEGRAM:
+                _raw = getattr(event, "raw_message", None)
+                _direct_topic = getattr(_raw, "direct_messages_topic", None)
+                _direct_topic_id = getattr(_direct_topic, "topic_id", None)
+                if _direct_topic_id is not None and str(_direct_topic_id) == str(source.thread_id):
+                    _thread_metadata["telegram_topic_kind"] = "direct_messages_topic"
+                else:
+                    _thread_metadata["telegram_topic_kind"] = "message_thread_id"
         else:
             _thread_metadata = None
 
@@ -13067,6 +13193,7 @@ class GatewayRunner:
                         chat_id=source.chat_id,
                         config=_consumer_cfg,
                         metadata=_thread_metadata,
+                        reply_to=event.message_id,
                     )
             except Exception as _sc_err:
                 logger.debug("Proxy: could not set up stream consumer: %s", _sc_err)
@@ -13814,11 +13941,21 @@ class GatewayRunner:
                             buffer_only=_buffer_only,
                             fresh_final_after_seconds=_fresh_final_secs,
                         )
+                        _progress_thread_metadata = {"thread_id": _progress_thread_id} if _progress_thread_id else None
+                        if _progress_thread_metadata and source.platform == Platform.TELEGRAM:
+                            _raw = getattr(event, "raw_message", None)
+                            _direct_topic = getattr(_raw, "direct_messages_topic", None)
+                            _direct_topic_id = getattr(_direct_topic, "topic_id", None)
+                            if _direct_topic_id is not None and str(_direct_topic_id) == str(_progress_thread_id):
+                                _progress_thread_metadata["telegram_topic_kind"] = "direct_messages_topic"
+                            else:
+                                _progress_thread_metadata["telegram_topic_kind"] = "message_thread_id"
                         _stream_consumer = GatewayStreamConsumer(
                             adapter=_adapter,
                             chat_id=source.chat_id,
                             config=_consumer_cfg,
-                            metadata={"thread_id": _progress_thread_id} if _progress_thread_id else None,
+                            metadata=_progress_thread_metadata,
+                            reply_to=event.message_id,
                             on_new_message=(
                                 (lambda: progress_queue.put(("__reset__",)))
                                 if progress_queue is not None

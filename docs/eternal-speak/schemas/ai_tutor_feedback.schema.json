@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Eternal Speak AI Tutor Feedback",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "lesson_shell_id",
+    "tutor_mode_id",
+    "rubric_id",
+    "asr_confidence_policy",
+    "quick_win",
+    "must_fix",
+    "pronunciation_focus",
+    "register_note",
+    "retry_instruction",
+    "scores",
+    "human_review_triggered",
+    "blocked_public_claims"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string"
+    },
+    "lesson_shell_id": {
+      "type": "string"
+    },
+    "tutor_mode_id": {
+      "type": "string"
+    },
+    "rubric_id": {
+      "type": "string"
+    },
+    "asr_confidence_policy": {
+      "type": "string",
+      "enum": [
+        "sufficient",
+        "low_confidence_retry",
+        "audio_unusable_device_check",
+        "no_asr_available_use_audio_only_coaching"
+      ]
+    },
+    "quick_win": {
+      "type": "string"
+    },
+    "must_fix": {
+      "type": "string"
+    },
+    "pronunciation_focus": {
+      "type": "string"
+    },
+    "register_note": {
+      "type": "string"
+    },
+    "retry_instruction": {
+      "type": "string"
+    },
+    "scores": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "dimension_id",
+          "score",
+          "rationale"
+        ],
+        "properties": {
+          "dimension_id": {
+            "type": "string"
+          },
+          "score": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4
+          },
+          "rationale": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "human_review_triggered": {
+      "type": "boolean"
+    },
+    "blocked_public_claims": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "next_lesson_recommendation": {
+      "type": "string"
+    }
+  }
+}

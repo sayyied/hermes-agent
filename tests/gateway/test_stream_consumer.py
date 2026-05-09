@@ -174,6 +174,33 @@ class TestSendOrEditMediaStripping:
     """Verify _send_or_edit strips MEDIA: before sending to the platform."""
 
     @pytest.mark.asyncio
+    async def test_first_stream_send_preserves_reply_anchor(self):
+        """Streaming first-send must keep the inbound message as reply anchor.
+
+        Telegram topic routing can fail with "message thread not found" for a
+        stale/private topic id.  If the streamed send carries only metadata and
+        no reply_to, the platform fallback lands in the root DM.  The original
+        inbound message id gives Telegram a concrete visual anchor even when
+        topic metadata is rejected.
+        """
+        adapter = MagicMock()
+        adapter.send = AsyncMock(return_value=SimpleNamespace(success=True, message_id="msg_1"))
+        adapter.MAX_MESSAGE_LENGTH = 4096
+
+        consumer = GatewayStreamConsumer(
+            adapter,
+            "chat_123",
+            reply_to="inbound_42",
+            metadata={"thread_id": "topic_7"},
+        )
+
+        await consumer._send_or_edit("hello")
+
+        adapter.send.assert_called_once()
+        assert adapter.send.call_args.kwargs["reply_to"] == "inbound_42"
+        assert adapter.send.call_args.kwargs["metadata"] == {"thread_id": "topic_7"}
+
+    @pytest.mark.asyncio
     async def test_first_send_strips_media(self):
         """Initial send removes MEDIA: tags from visible text."""
         adapter = MagicMock()

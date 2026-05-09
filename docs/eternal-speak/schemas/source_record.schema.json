@@ -1,0 +1,200 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://eternalspeak.local/schemas/eternal_speak_source_record.schema.json",
+  "title": "Eternal Speak Source Record",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][A-Za-z0-9_.-]+)?$"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+    },
+    "source_type": {
+      "type": "string",
+      "enum": [
+        "internal_original",
+        "competitor_reference",
+        "book_or_pdf_reference",
+        "research_paper",
+        "licensed_media",
+        "public_domain",
+        "creative_commons",
+        "user_provided",
+        "ai_generated_draft",
+        "other"
+      ]
+    },
+    "title": {
+      "type": "string"
+    },
+    "owner_or_author": {
+      "type": "string"
+    },
+    "access_method": {
+      "type": "string"
+    },
+    "license_status": {
+      "type": "string",
+      "enum": [
+        "original_internal",
+        "licensed",
+        "public_domain",
+        "creative_commons_reviewed",
+        "inspiration_only_unless_licensed",
+        "not_licensed_for_content_reuse",
+        "unknown_block_publish",
+        "needs_legal_review"
+      ]
+    },
+    "permitted_use": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "prohibited_use": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "attribution_required": {
+      "type": "boolean"
+    },
+    "review_required": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "none",
+          "ip_legal",
+          "pedagogy",
+          "mexican_authenticity",
+          "safety_register",
+          "media_rights",
+          "privacy"
+        ]
+      }
+    },
+    "notes": {
+      "type": "string"
+    },
+    "review_state": {
+      "type": "string",
+      "enum": [
+        "not_started",
+        "draft",
+        "review_ready",
+        "in_review",
+        "changes_requested",
+        "approved",
+        "blocked",
+        "published",
+        "deprecated"
+      ]
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][A-Za-z0-9_.-]+)?$"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "source_type",
+    "title",
+    "owner_or_author",
+    "access_method",
+    "license_status",
+    "permitted_use",
+    "prohibited_use",
+    "attribution_required",
+    "review_required",
+    "review_state",
+    "version"
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][A-Za-z0-9_.-]+)?$"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "planned",
+        "canonical_seed",
+        "review_ready",
+        "in_review",
+        "approved",
+        "published",
+        "deprecated",
+        "blocked"
+      ]
+    },
+    "refList": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+      },
+      "uniqueItems": true
+    },
+    "stringList": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "sourceLicenseStatus": {
+      "type": "string",
+      "enum": [
+        "original_internal",
+        "licensed",
+        "public_domain",
+        "creative_commons_reviewed",
+        "inspiration_only_unless_licensed",
+        "not_licensed_for_content_reuse",
+        "unknown_block_publish",
+        "needs_legal_review"
+      ]
+    },
+    "reviewState": {
+      "type": "string",
+      "enum": [
+        "not_started",
+        "draft",
+        "review_ready",
+        "in_review",
+        "changes_requested",
+        "approved",
+        "blocked",
+        "published",
+        "deprecated"
+      ]
+    },
+    "cefrBand": {
+      "type": "string",
+      "enum": [
+        "pre_a",
+        "a1",
+        "a2",
+        "b1",
+        "b2",
+        "c1",
+        "c2",
+        "post_b2_to_c",
+        "alumni",
+        "mixed"
+      ]
+    }
+  }
+}

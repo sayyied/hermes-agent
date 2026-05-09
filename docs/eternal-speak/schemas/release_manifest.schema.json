@@ -1,0 +1,224 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://eternalspeak.local/schemas/eternal_speak_release_manifest.schema.json",
+  "title": "Eternal Speak Release Manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][A-Za-z0-9_.-]+)?$"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+    },
+    "program_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+    },
+    "release_channel": {
+      "type": "string",
+      "enum": [
+        "internal",
+        "alpha",
+        "beta",
+        "production"
+      ]
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][A-Za-z0-9_.-]+)?$"
+    },
+    "created_at": {
+      "type": "string"
+    },
+    "content_pack_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+      },
+      "uniqueItems": true
+    },
+    "enabled_stage_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+      },
+      "uniqueItems": true
+    },
+    "enabled_gate_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+      },
+      "uniqueItems": true
+    },
+    "min_app_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][A-Za-z0-9_.-]+)?$"
+    },
+    "rollback_manifest_id": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "go_no_go_status": {
+      "type": "string",
+      "enum": [
+        "not_started",
+        "blocked",
+        "ready_for_review",
+        "approved",
+        "released",
+        "rolled_back"
+      ]
+    },
+    "approval_records": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "role",
+          "decision"
+        ],
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "approved",
+              "blocked",
+              "waived"
+            ]
+          },
+          "notes": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "review_state": {
+      "type": "string",
+      "enum": [
+        "not_started",
+        "draft",
+        "review_ready",
+        "in_review",
+        "changes_requested",
+        "approved",
+        "blocked",
+        "published",
+        "deprecated"
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "program_id",
+    "release_channel",
+    "version",
+    "created_at",
+    "content_pack_ids",
+    "enabled_stage_ids",
+    "enabled_gate_ids",
+    "min_app_version",
+    "go_no_go_status",
+    "approval_records",
+    "review_state"
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][A-Za-z0-9_.-]+)?$"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "planned",
+        "canonical_seed",
+        "review_ready",
+        "in_review",
+        "approved",
+        "published",
+        "deprecated",
+        "blocked"
+      ]
+    },
+    "refList": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+      },
+      "uniqueItems": true
+    },
+    "stringList": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "sourceLicenseStatus": {
+      "type": "string",
+      "enum": [
+        "original_internal",
+        "licensed",
+        "public_domain",
+        "creative_commons_reviewed",
+        "inspiration_only_unless_licensed",
+        "not_licensed_for_content_reuse",
+        "unknown_block_publish",
+        "needs_legal_review"
+      ]
+    },
+    "reviewState": {
+      "type": "string",
+      "enum": [
+        "not_started",
+        "draft",
+        "review_ready",
+        "in_review",
+        "changes_requested",
+        "approved",
+        "blocked",
+        "published",
+        "deprecated"
+      ]
+    },
+    "cefrBand": {
+      "type": "string",
+      "enum": [
+        "pre_a",
+        "a1",
+        "a2",
+        "b1",
+        "b2",
+        "c1",
+        "c2",
+        "post_b2_to_c",
+        "alumni",
+        "mixed"
+      ]
+    }
+  }
+}

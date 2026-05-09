@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Eternal Speak AI Tutor Roleplay Feedback",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "scenario_card_id",
+    "task_success",
+    "repair_used",
+    "register_fit",
+    "feedback",
+    "retry_variant"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string"
+    },
+    "scenario_card_id": {
+      "type": "string"
+    },
+    "task_success": {
+      "type": "boolean"
+    },
+    "repair_used": {
+      "type": "boolean"
+    },
+    "register_fit": {
+      "type": "string"
+    },
+    "feedback": {
+      "$ref": "ai_tutor_feedback.schema.json"
+    },
+    "retry_variant": {
+      "type": "string",
+      "enum": [
+        "easier",
+        "same",
+        "harder",
+        "repair_drill"
+      ]
+    }
+  }
+}

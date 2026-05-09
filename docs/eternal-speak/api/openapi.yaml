@@ -1,0 +1,768 @@
+openapi: 3.1.0
+info:
+  title: Eternal Speak MVP API
+  version: 0.1.0
+  summary: Android-first Mexican Spanish learning app API contracts
+  description: >-
+    MVP OpenAPI surface for auth, consent, content, sync, tutor, speech,
+    signed upload/download, portfolio, graduation, provider routing, analytics,
+    export, and delete requests. Android never receives provider keys.
+servers:
+  - url: https://api.eternalspeak.example.com
+    description: Production placeholder
+  - url: https://staging-api.eternalspeak.example.com
+    description: Staging placeholder
+security:
+  - bearerAuth: []
+tags:
+  - name: Auth
+  - name: Privacy
+  - name: Content
+  - name: Sync
+  - name: Tutor
+  - name: Speech
+  - name: Assets
+  - name: Portfolio
+  - name: Graduation
+  - name: Providers
+  - name: Analytics
+paths:
+  /v1/auth/session:
+    post:
+      tags: [Auth]
+      summary: Create a user session
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuthSessionRequest'
+      responses:
+        '200':
+          description: Session created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSessionResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Refresh an access token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token]
+              properties:
+                refresh_token:
+                  type: string
+      responses:
+        '200':
+          description: Refreshed session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSessionResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke the current device session
+      responses:
+        '204':
+          description: Logged out
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/me:
+    get:
+      tags: [Privacy]
+      summary: Return profile, consent, and entitlements
+      responses:
+        '200':
+          description: Current user state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserState'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/me/consents:
+    patch:
+      tags: [Privacy]
+      summary: Update consent state
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConsentUpdateRequest'
+      responses:
+        '200':
+          description: Updated consent state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsentState'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/privacy/export:
+    post:
+      tags: [Privacy]
+      summary: Request account data export
+      responses:
+        '202':
+          description: Export request accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivacyRequestStatus'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/privacy/delete-request:
+    post:
+      tags: [Privacy]
+      summary: Request account deletion
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirm]
+              properties:
+                confirm:
+                  type: boolean
+                reason:
+                  type: string
+      responses:
+        '202':
+          description: Delete request accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivacyRequestStatus'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/content/packs:
+    get:
+      tags: [Content]
+      summary: List available content packs
+      parameters:
+        - name: release_channel
+          in: query
+          schema:
+            type: string
+            enum: [internal, beta, public]
+      responses:
+        '200':
+          description: Content packs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [packs]
+                properties:
+                  packs:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ContentPackSummary'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/content/packs/{pack_id}/manifest:
+    get:
+      tags: [Content]
+      summary: Fetch a reviewed content pack manifest
+      parameters:
+        - $ref: '#/components/parameters/PackId'
+      responses:
+        '200':
+          description: Content pack manifest
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContentPackManifest'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/sync/bootstrap:
+    get:
+      tags: [Sync]
+      summary: Bootstrap offline-first Android state
+      responses:
+        '200':
+          description: Bootstrap payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncBootstrapResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/sync/push:
+    post:
+      tags: [Sync]
+      summary: Push idempotent offline client events
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SyncPushRequest'
+      responses:
+        '200':
+          description: Push accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncPushResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/sync/pull:
+    get:
+      tags: [Sync]
+      summary: Pull server deltas by cursor
+      parameters:
+        - name: cursor
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Deltas
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncPullResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/tutor/session:
+    post:
+      tags: [Tutor]
+      summary: Run a constrained AI tutor turn
+      description: Backend orchestrates LLM, safety/register validation, drift checks, and provider routing. Android never sends provider keys.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TutorSessionRequest'
+      responses:
+        '200':
+          description: Tutor response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TutorSessionResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/speech/session:
+    post:
+      tags: [Speech]
+      summary: Process a speech session
+      description: Raw learner audio is transient by default; ASR confidence is never sole speaking-score evidence.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SpeechSessionRequest'
+      responses:
+        '200':
+          description: Speech feedback
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpeechSessionResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/uploads/signed-url:
+    post:
+      tags: [Assets]
+      summary: Request a signed upload URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignedUploadRequest'
+      responses:
+        '200':
+          description: Signed upload URL
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignedUrlResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/downloads/signed-url:
+    post:
+      tags: [Assets]
+      summary: Request a signed download URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignedDownloadRequest'
+      responses:
+        '200':
+          description: Signed download URL
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignedUrlResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/portfolio/evidence:
+    post:
+      tags: [Portfolio]
+      summary: Save portfolio evidence after explicit consent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PortfolioEvidenceRequest'
+      responses:
+        '201':
+          description: Evidence saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PortfolioEvidence'
+        default:
+          $ref: '#/components/responses/Error'
+    get:
+      tags: [Portfolio]
+      summary: List saved portfolio evidence
+      responses:
+        '200':
+          description: Evidence list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [evidence]
+                properties:
+                  evidence:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PortfolioEvidence'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/graduation/review-request:
+    post:
+      tags: [Graduation]
+      summary: Request graduation evidence review
+      description: Official CEFR/ACTFL certification claims are blocked unless externally accredited and legal-approved.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GraduationReviewRequest'
+      responses:
+        '202':
+          description: Review request accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GraduationStatus'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/graduation/status:
+    get:
+      tags: [Graduation]
+      summary: Return graduation status
+      responses:
+        '200':
+          description: Graduation state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GraduationStatus'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/providers/routes:
+    get:
+      tags: [Providers]
+      summary: Return backend route hints without secrets
+      responses:
+        '200':
+          description: Provider routes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [routes]
+                properties:
+                  routes:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ProviderRoute'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/analytics/events:
+    post:
+      tags: [Analytics]
+      summary: Ingest analytics/cost/quality events
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [events]
+              properties:
+                events:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/AnalyticsEvent'
+      responses:
+        '202':
+          description: Events accepted
+        default:
+          $ref: '#/components/responses/Error'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    PackId:
+      name: pack_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^[a-z0-9_\-]+$'
+  responses:
+    Error:
+      description: Error response
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+  schemas:
+    ApiError:
+      type: object
+      required: [code, message, retryable, request_id]
+      properties:
+        code:
+          type: string
+          examples: [CONSENT_REQUIRED_CLOUD_SPEECH, SOURCE_LICENSE_BLOCKED, ASR_NOT_SOLE_EVIDENCE]
+        message:
+          type: string
+        user_message:
+          type: string
+        retryable:
+          type: boolean
+        request_id:
+          type: string
+        policy_reference:
+          type: string
+        field_errors:
+          type: array
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field: {type: string}
+              message: {type: string}
+    ConsentState:
+      type: object
+      description: Cloud speech, portfolio, human review, and model training are explicit scoped consents.
+      required: [privacy_policy_version, terms_version, microphone_acknowledged, cloud_speech_processing, portfolio_save, human_review, model_training_opt_in]
+      properties:
+        privacy_policy_version: {type: string}
+        terms_version: {type: string}
+        microphone_acknowledged: {type: boolean}
+        cloud_speech_processing: {type: boolean}
+        portfolio_save: {type: boolean}
+        human_review: {type: boolean}
+        model_training_opt_in:
+          type: boolean
+          description: Model training requires explicit opt-in.
+        updated_at: {type: string, format: date-time}
+    RetentionClass:
+      type: string
+      description: Raw learner audio is transient by default.
+      enum: [R0_TRANSIENT_PROCESSING, R1_SHORT_OPERATIONAL_DIAGNOSTICS, R2_LEARNING_PROGRESS, R3_SAVED_PORTFOLIO_EVIDENCE, R4_SUPPORT_HUMAN_REVIEW, R5_BILLING_LEGAL_SECURITY]
+    UserState:
+      type: object
+      required: [user_id, display_name, consents, entitlements]
+      properties:
+        user_id: {type: string}
+        display_name: {type: string}
+        consents: {$ref: '#/components/schemas/ConsentState'}
+        entitlements:
+          type: array
+          items: {type: string}
+    AuthSessionRequest:
+      type: object
+      required: [login_method, device]
+      properties:
+        login_method: {type: string, enum: [email_magic_link, oauth, dev_token]}
+        login_token: {type: string}
+        device: {$ref: '#/components/schemas/DeviceInfo'}
+    AuthSessionResponse:
+      type: object
+      required: [access_token, refresh_token, expires_at, user, server_time, device_session_id]
+      properties:
+        access_token: {type: string}
+        refresh_token: {type: string}
+        expires_at: {type: string, format: date-time}
+        user: {$ref: '#/components/schemas/UserState'}
+        server_time: {type: string, format: date-time}
+        device_session_id: {type: string}
+    ConsentUpdateRequest:
+      type: object
+      required: [consents, client_event_id]
+      properties:
+        client_event_id: {type: string}
+        consents: {$ref: '#/components/schemas/ConsentState'}
+    DeviceInfo:
+      type: object
+      required: [device_id, platform, app_version, os_version]
+      properties:
+        device_id: {type: string}
+        platform: {type: string, enum: [android]}
+        app_version: {type: string}
+        os_version: {type: string}
+        device_model: {type: string}
+    PrivacyRequestStatus:
+      type: object
+      required: [request_id, status, requested_at]
+      properties:
+        request_id: {type: string}
+        status: {type: string, enum: [pending, processing, completed, rejected]}
+        requested_at: {type: string, format: date-time}
+    ContentPackSummary:
+      type: object
+      required: [content_pack_id, version, dialect_region, review_state, source_license_status, min_app_version, checksum]
+      properties:
+        content_pack_id: {type: string}
+        version: {type: string}
+        dialect_region: {type: string, example: es-MX}
+        review_state: {type: string, enum: [draft, internal_approved, beta_approved, public_approved, blocked]}
+        source_license_status:
+          type: string
+          enum: [owned_original, licensed, open_license_reviewed, inspiration_only_not_shippable, pending, questionable, blocked]
+        min_app_version: {type: string}
+        checksum: {type: string}
+    ContentPackManifest:
+      allOf:
+        - $ref: '#/components/schemas/ContentPackSummary'
+        - type: object
+          required: [assets, lesson_shell_ids]
+          properties:
+            assets:
+              type: array
+              items:
+                type: object
+                required: [asset_id, kind, checksum]
+                properties:
+                  asset_id: {type: string}
+                  kind: {type: string}
+                  checksum: {type: string}
+            lesson_shell_ids:
+              type: array
+              items: {type: string}
+    SyncBootstrapResponse:
+      type: object
+      required: [server_time, user, active_packs, progress_snapshot, sync_cursor]
+      properties:
+        server_time: {type: string, format: date-time}
+        user: {$ref: '#/components/schemas/UserState'}
+        active_packs:
+          type: array
+          items: {$ref: '#/components/schemas/ContentPackSummary'}
+        progress_snapshot: {type: object, additionalProperties: true}
+        sync_cursor: {type: string}
+    SyncPushRequest:
+      type: object
+      required: [events]
+      properties:
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/SyncEvent'
+    SyncEvent:
+      type: object
+      required: [client_event_id, occurred_at, schema_version, event_type, payload]
+      properties:
+        client_event_id: {type: string}
+        occurred_at: {type: string, format: date-time}
+        schema_version: {type: string}
+        event_type: {type: string}
+        retention_class: {$ref: '#/components/schemas/RetentionClass'}
+        consent_state: {$ref: '#/components/schemas/ConsentState'}
+        payload: {type: object, additionalProperties: true}
+    SyncPushResponse:
+      type: object
+      required: [accepted_event_ids, rejected_events, next_cursor]
+      properties:
+        accepted_event_ids:
+          type: array
+          items: {type: string}
+        rejected_events:
+          type: array
+          items: {$ref: '#/components/schemas/ApiError'}
+        next_cursor: {type: string}
+    SyncPullResponse:
+      type: object
+      required: [deltas, next_cursor]
+      properties:
+        deltas:
+          type: array
+          items: {type: object, additionalProperties: true}
+        next_cursor: {type: string}
+    ProviderRoute:
+      type: object
+      description: Backend route hint without secrets; provider keys are server-side only.
+      required: [provider_route_id, capability, language_code, dialect_region, quality_status, privacy_mode]
+      properties:
+        provider_route_id: {type: string}
+        capability: {type: string, enum: [stt_streaming, stt_final, tts, llm_tutor, pronunciation_scoring, safety_validation]}
+        language_code: {type: string, example: es}
+        dialect_region: {type: string, example: es-MX}
+        privacy_mode: {type: string, enum: [standard, no_training, zero_retention_if_available, blocked]}
+        retention_class_allowed:
+          type: array
+          items: {$ref: '#/components/schemas/RetentionClass'}
+        quality_status: {type: string, enum: [candidate, validated, limited, blocked]}
+        fallback_route_id: {type: string}
+    TutorSessionRequest:
+      type: object
+      required: [client_event_id, tutor_mode_id, lesson_shell_id, learner_input, consent_state, source_content_pack_id]
+      properties:
+        client_event_id: {type: string}
+        tutor_mode_id: {type: string}
+        lesson_shell_id: {type: string}
+        scenario_card_id: {type: string}
+        learner_input: {type: string}
+        consent_state: {$ref: '#/components/schemas/ConsentState'}
+        source_content_pack_id: {type: string}
+        retention_class: {$ref: '#/components/schemas/RetentionClass'}
+    TutorSessionResponse:
+      type: object
+      required: [session_id, tutor_mode_id, text, safety_validation, drift_check, provider_route_id]
+      properties:
+        session_id: {type: string}
+        tutor_mode_id: {type: string}
+        text: {type: string}
+        safety_validation: {type: object, additionalProperties: true}
+        drift_check: {type: object, additionalProperties: true}
+        provider_route_id: {type: string}
+    SpeechSessionRequest:
+      type: object
+      required: [client_event_id, uploaded_audio_object_id, lesson_shell_id, consent_state, retention_class, source_content_pack_id]
+      properties:
+        client_event_id: {type: string}
+        uploaded_audio_object_id: {type: string}
+        lesson_shell_id: {type: string}
+        scenario_card_id: {type: string}
+        consent_state: {$ref: '#/components/schemas/ConsentState'}
+        retention_class:
+          $ref: '#/components/schemas/RetentionClass'
+        source_content_pack_id: {type: string}
+        portfolio_saved: {type: boolean, default: false}
+        human_review_requested: {type: boolean, default: false}
+    SpeechSessionResponse:
+      type: object
+      required: [session_id, transcript, asr_confidence, feedback, retry_recommended, provider_route_id, retention_class]
+      properties:
+        session_id: {type: string}
+        transcript: {type: string}
+        asr_confidence: {type: number, minimum: 0, maximum: 1}
+        feedback: {type: object, additionalProperties: true}
+        retry_recommended: {type: boolean}
+        evidence_policy_note:
+          type: string
+          default: ASR confidence is never sole speaking-score evidence.
+        provider_route_id: {type: string}
+        retention_class: {$ref: '#/components/schemas/RetentionClass'}
+        deletion_eligible_at: {type: string, format: date-time}
+    SignedUploadRequest:
+      type: object
+      required: [client_event_id, object_type, retention_class, consent_state, mime_type]
+      properties:
+        client_event_id: {type: string}
+        object_type: {type: string, enum: [speech_audio, portfolio_audio, support_attachment, content_authoring_asset]}
+        retention_class: {$ref: '#/components/schemas/RetentionClass'}
+        consent_state: {$ref: '#/components/schemas/ConsentState'}
+        mime_type: {type: string}
+        size_bytes: {type: integer, minimum: 0}
+        checksum_sha256: {type: string}
+        lesson_shell_id: {type: string}
+        scenario_card_id: {type: string}
+        source_content_pack_id: {type: string}
+    SignedDownloadRequest:
+      type: object
+      required: [object_type, object_id]
+      properties:
+        object_type: {type: string, enum: [content_asset, portfolio_audio, export_archive]}
+        object_id: {type: string}
+    SignedUrlResponse:
+      type: object
+      required: [url, expires_at, object_id]
+      properties:
+        url: {type: string, format: uri}
+        expires_at: {type: string, format: date-time}
+        object_id: {type: string}
+        required_headers: {type: object, additionalProperties: {type: string}}
+    PortfolioEvidenceRequest:
+      type: object
+      required: [client_event_id, evidence_type, source_session_id, consent_state, retention_class]
+      properties:
+        client_event_id: {type: string}
+        evidence_type: {type: string, enum: [speech_clip, transcript, rubric_result, reflection, capstone_record]}
+        source_session_id: {type: string}
+        consent_state: {$ref: '#/components/schemas/ConsentState'}
+        retention_class: {$ref: '#/components/schemas/RetentionClass'}
+        share_enabled: {type: boolean, default: false}
+    PortfolioEvidence:
+      type: object
+      required: [evidence_id, evidence_type, created_at, exportable, deletion_eligible_at]
+      properties:
+        evidence_id: {type: string}
+        evidence_type: {type: string}
+        created_at: {type: string, format: date-time}
+        exportable: {type: boolean}
+        deletion_eligible_at: {type: string, format: date-time}
+    GraduationReviewRequest:
+      type: object
+      required: [client_event_id, target_level, evidence_ids, requested_claim_language, consent_state]
+      properties:
+        client_event_id: {type: string}
+        target_level: {type: string, enum: [A1, A2, B1, B2_CORE_GRADUATION, C1_MASTERY, C2_MASTERY]}
+        evidence_ids:
+          type: array
+          items: {type: string}
+        requested_claim_language:
+          type: string
+          description: Must not claim official CEFR/ACTFL certification unless externally accredited and legal-approved.
+        consent_state: {$ref: '#/components/schemas/ConsentState'}
+    GraduationStatus:
+      type: object
+      required: [status, claim_policy, evidence_summary]
+      properties:
+        status: {type: string, enum: [not_started, collecting_evidence, review_requested, in_review, passed_internal, needs_more_evidence, blocked]}
+        claim_policy:
+          type: string
+          default: Internal CEFR-aligned/ACTFL-informed evidence; official CEFR/ACTFL certification claims are blocked unless externally accredited and legal-approved.
+        evidence_summary: {type: object, additionalProperties: true}
+    AnalyticsEvent:
+      type: object
+      required: [client_event_id, event_type, occurred_at]
+      properties:
+        client_event_id: {type: string}
+        event_type: {type: string}
+        occurred_at: {type: string, format: date-time}
+        payload: {type: object, additionalProperties: true}

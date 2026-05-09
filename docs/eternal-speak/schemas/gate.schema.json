@@ -1,0 +1,172 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://eternalspeak.local/schemas/eternal_speak_gates.schema.json",
+  "title": "Eternal Speak Gates",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][A-Za-z0-9_.-]+)?$"
+    },
+    "program_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+    },
+    "gates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "title",
+          "stage_id",
+          "gate_type",
+          "required_for_core_graduation",
+          "duration_target",
+          "evidence_required",
+          "outcome_options",
+          "critical_failures",
+          "human_review_trigger"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+          },
+          "title": {
+            "type": "string"
+          },
+          "stage_id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+          },
+          "gate_type": {
+            "type": "string"
+          },
+          "required_for_core_graduation": {
+            "type": "boolean"
+          },
+          "duration_target": {
+            "type": "string"
+          },
+          "evidence_required": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+            },
+            "uniqueItems": true
+          },
+          "outcome_options": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+            },
+            "uniqueItems": true
+          },
+          "critical_failures": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "human_review_trigger": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "minItems": 1
+    }
+  },
+  "required": [
+    "schema_version",
+    "program_id",
+    "gates"
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][A-Za-z0-9_.-]+)?$"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "planned",
+        "canonical_seed",
+        "review_ready",
+        "in_review",
+        "approved",
+        "published",
+        "deprecated",
+        "blocked"
+      ]
+    },
+    "refList": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+      },
+      "uniqueItems": true
+    },
+    "stringList": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "sourceLicenseStatus": {
+      "type": "string",
+      "enum": [
+        "original_internal",
+        "licensed",
+        "public_domain",
+        "creative_commons_reviewed",
+        "inspiration_only_unless_licensed",
+        "not_licensed_for_content_reuse",
+        "unknown_block_publish",
+        "needs_legal_review"
+      ]
+    },
+    "reviewState": {
+      "type": "string",
+      "enum": [
+        "not_started",
+        "draft",
+        "review_ready",
+        "in_review",
+        "changes_requested",
+        "approved",
+        "blocked",
+        "published",
+        "deprecated"
+      ]
+    },
+    "cefrBand": {
+      "type": "string",
+      "enum": [
+        "pre_a",
+        "a1",
+        "a2",
+        "b1",
+        "b2",
+        "c1",
+        "c2",
+        "post_b2_to_c",
+        "alumni",
+        "mixed"
+      ]
+    }
+  }
+}

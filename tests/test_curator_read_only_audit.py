@@ -18,6 +18,7 @@ def _write_skill(root: Path, rel: str, name: str) -> Path:
 
 def _usage_record(created_at: str = "2026-01-01T00:00:00+00:00", *, pinned: bool = False) -> dict:
     return {
+        "created_by": "agent",
         "use_count": 0,
         "view_count": 0,
         "patch_count": 0,
@@ -47,6 +48,10 @@ def test_generate_read_only_audit_does_not_write_state_usage_or_skills(tmp_path,
     (tmp_path / "config.yaml").write_text("curator:\n  enabled: false\n", encoding="utf-8")
     _write_skill(tmp_path, "devops/hermes-upgrade-safe", "hermes-upgrade-safe")
     _write_skill(tmp_path, "custom/example-skill", "example-skill")
+    (tmp_path / "skills" / ".usage.json").write_text(json.dumps({
+        "hermes-upgrade-safe": _usage_record(),
+        "example-skill": _usage_record(),
+    }), encoding="utf-8")
     (tmp_path / "skills" / ".bundled_manifest").write_text("bundled-skill:abc123\n", encoding="utf-8")
     (tmp_path / "skills" / ".hub").mkdir()
     (tmp_path / "skills" / ".hub" / "lock.json").write_text(
@@ -65,7 +70,7 @@ def test_generate_read_only_audit_does_not_write_state_usage_or_skills(tmp_path,
     after = _snapshot_tree(tmp_path)
     assert after == before
     assert not (tmp_path / "skills" / ".curator_state").exists()
-    assert not (tmp_path / "skills" / ".usage.json").exists()
+    assert (tmp_path / "skills" / ".usage.json").exists()
     assert not (tmp_path / "skills" / ".archive").exists()
     assert payload["mode"] == "read-only-audit"
     assert payload["config"]["effective_enabled"] is False
@@ -147,6 +152,7 @@ def test_dry_run_plan_skips_protected_and_writes_no_state(tmp_path, monkeypatch)
     (tmp_path / "skills" / ".usage.json").write_text(
         json.dumps({
             "hermes-upgrade-safe": {
+                "created_by": "agent",
                 "use_count": 0,
                 "view_count": 0,
                 "patch_count": 0,
@@ -159,6 +165,7 @@ def test_dry_run_plan_skips_protected_and_writes_no_state(tmp_path, monkeypatch)
                 "archived_at": None,
             },
             "ordinary-skill": {
+                "created_by": "agent",
                 "use_count": 0,
                 "view_count": 0,
                 "patch_count": 0,
@@ -248,6 +255,7 @@ def test_apply_automatic_transitions_requires_approval_by_default(tmp_path, monk
     _write_skill(tmp_path, "custom/ordinary-skill", "ordinary-skill")
     (tmp_path / "skills" / ".usage.json").write_text(json.dumps({
         "ordinary-skill": {
+            "created_by": "agent",
             "use_count": 0,
             "view_count": 0,
             "patch_count": 0,
@@ -297,6 +305,7 @@ def test_empty_allowlist_blocks_approved_apply(tmp_path, monkeypatch):
     _write_skill(tmp_path, "custom/ordinary-skill", "ordinary-skill")
     (tmp_path / "skills" / ".usage.json").write_text(json.dumps({
         "ordinary-skill": {
+            "created_by": "agent",
             "use_count": 0,
             "view_count": 0,
             "patch_count": 0,
@@ -352,6 +361,7 @@ def test_run_curator_review_writes_approval_file_without_skill_mutation(tmp_path
     _write_skill(tmp_path, "custom/ordinary-skill", "ordinary-skill")
     (tmp_path / "skills" / ".usage.json").write_text(json.dumps({
         "ordinary-skill": {
+            "created_by": "agent",
             "use_count": 0,
             "view_count": 0,
             "patch_count": 0,
@@ -378,6 +388,76 @@ def test_run_curator_review_writes_approval_file_without_skill_mutation(tmp_path
     assert approval["proposed_actions"][0]["name"] == "ordinary-skill"
     assert approval_path.name == "PLAN.json"
     assert (approval_path.parent / "PLAN.md").exists()
+    assert (tmp_path / "skills" / "custom" / "ordinary-skill" / "SKILL.md").exists()
+    assert not (tmp_path / "skills" / ".archive").exists()
+
+
+
+def test_enabled_curator_first_scheduler_tick_seeds_state_without_plan_or_mutation(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "skills").mkdir()
+    (tmp_path / "config.yaml").write_text(
+        "curator:\n  enabled: true\n  interval_hours: 168\n  min_idle_hours: 0\n  stale_after_days: 30\n  archive_after_days: 90\n  allowlist:\n    - ordinary-skill\n",
+        encoding="utf-8",
+    )
+    _write_skill(tmp_path, "custom/ordinary-skill", "ordinary-skill")
+    usage_path = tmp_path / "skills" / ".usage.json"
+    usage_path.write_text(json.dumps({"ordinary-skill": _usage_record()}), encoding="utf-8")
+    before_usage = usage_path.read_text(encoding="utf-8")
+
+    from agent import curator
+
+    result = curator.maybe_run_curator(idle_for_seconds=999999)
+
+    assert result is None
+    state = json.loads((tmp_path / "skills" / ".curator_state").read_text(encoding="utf-8"))
+    assert state["last_run_at"]
+    assert state["run_count"] == 0
+    assert "deferred first run" in state["last_run_summary"]
+    assert not (tmp_path / "logs" / "curator").exists()
+    assert usage_path.read_text(encoding="utf-8") == before_usage
+    assert (tmp_path / "skills" / "custom" / "ordinary-skill" / "SKILL.md").exists()
+    assert not (tmp_path / "skills" / ".archive").exists()
+
+
+
+def test_enabled_curator_due_scheduler_run_writes_plan_only_and_never_applies(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "skills").mkdir()
+    (tmp_path / "config.yaml").write_text(
+        "curator:\n  enabled: true\n  interval_hours: 1\n  min_idle_hours: 0\n  stale_after_days: 30\n  archive_after_days: 90\n  allowlist:\n    - ordinary-skill\n",
+        encoding="utf-8",
+    )
+    _write_skill(tmp_path, "custom/ordinary-skill", "ordinary-skill")
+    usage_path = tmp_path / "skills" / ".usage.json"
+    usage_path.write_text(json.dumps({"ordinary-skill": _usage_record()}), encoding="utf-8")
+    (tmp_path / "skills" / ".curator_state").write_text(json.dumps({
+        "last_run_at": "2026-04-01T00:00:00+00:00",
+        "last_run_duration_seconds": None,
+        "last_run_summary": None,
+        "last_report_path": None,
+        "paused": False,
+        "run_count": 0,
+    }), encoding="utf-8")
+    before_usage = usage_path.read_text(encoding="utf-8")
+
+    from agent import curator
+
+    result = curator.maybe_run_curator(idle_for_seconds=999999)
+
+    assert result is not None
+    approval_path = Path(result["approval_path"])
+    assert approval_path.exists()
+    approval = json.loads(approval_path.read_text(encoding="utf-8"))
+    assert approval["mode"] == "curator-approval-plan"
+    assert approval["dry_run"] is True
+    assert approval["counts"]["proposed_actions"] == 1
+    assert approval["proposed_actions"][0]["action"] == "archive"
+    state = json.loads((tmp_path / "skills" / ".curator_state").read_text(encoding="utf-8"))
+    assert state["run_count"] == 1
+    assert state["last_approval_path"] == str(approval_path)
+    assert "approval required" in state["last_run_summary"]
+    assert usage_path.read_text(encoding="utf-8") == before_usage
     assert (tmp_path / "skills" / "custom" / "ordinary-skill" / "SKILL.md").exists()
     assert not (tmp_path / "skills" / ".archive").exists()
 
@@ -443,6 +523,11 @@ def test_phase3_bundled_and_hub_skills_are_not_mutable_candidates(tmp_path, monk
     _write_skill(tmp_path, "custom/bundled-skill", "bundled-skill")
     _write_skill(tmp_path, "custom/hub-skill", "hub-skill")
     _write_skill(tmp_path, "custom/ordinary-skill", "ordinary-skill")
+    (tmp_path / "skills" / ".usage.json").write_text(json.dumps({
+        "bundled-skill": _usage_record(),
+        "hub-skill": _usage_record(),
+        "ordinary-skill": _usage_record(),
+    }), encoding="utf-8")
     (tmp_path / "skills" / ".bundled_manifest").write_text("bundled-skill:abc123\n", encoding="utf-8")
     (tmp_path / "skills" / ".hub").mkdir()
     (tmp_path / "skills" / ".hub" / "lock.json").write_text(
@@ -471,6 +556,10 @@ def test_phase3_llm_candidate_list_excludes_protected_skills(tmp_path, monkeypat
     )
     _write_skill(tmp_path, "custom/ordinary-skill", "ordinary-skill")
     _write_skill(tmp_path, "devops/hermes-upgrade-safe", "hermes-upgrade-safe")
+    (tmp_path / "skills" / ".usage.json").write_text(json.dumps({
+        "ordinary-skill": _usage_record(),
+        "hermes-upgrade-safe": _usage_record(),
+    }), encoding="utf-8")
 
     from agent import curator
 
@@ -499,6 +588,10 @@ def test_phase3_audit_reports_policy_blocked_mutable_candidates(tmp_path, monkey
     )
     _write_skill(tmp_path, "custom/ordinary-skill", "ordinary-skill")
     _write_skill(tmp_path, "custom/path-protected-skill", "path-protected-skill")
+    (tmp_path / "skills" / ".usage.json").write_text(json.dumps({
+        "ordinary-skill": _usage_record(),
+        "path-protected-skill": _usage_record(),
+    }), encoding="utf-8")
 
     from agent import curator
 

@@ -132,6 +132,33 @@ def test_forum_general_topic_without_message_thread_id_keeps_thread_context():
     assert event.source.thread_id == "1"
 
 
+def test_private_direct_messages_topic_uses_topic_id_for_session_context():
+    """Private DM topics arrive as direct_messages_topic.topic_id, not message_thread_id."""
+    adapter = _make_adapter()
+    message = SimpleNamespace(
+        text="hello from private topic",
+        caption=None,
+        chat=SimpleNamespace(
+            id=397970952,
+            type="private",
+            title=None,
+            full_name="Travis",
+        ),
+        from_user=SimpleNamespace(id=397970952, full_name="Travis"),
+        message_thread_id=None,
+        direct_messages_topic=SimpleNamespace(topic_id=124494),
+        reply_to_message=None,
+        message_id=10,
+        date=None,
+    )
+
+    event = adapter._build_message_event(message, msg_type=SimpleNamespace(value="text"))
+
+    assert event.source.chat_id == "397970952"
+    assert event.source.chat_type == "dm"
+    assert event.source.thread_id == "124494"
+
+
 @pytest.mark.asyncio
 async def test_send_omits_general_topic_thread_id():
     """Telegram sends to forum General should omit message_thread_id=1."""
@@ -180,6 +207,81 @@ async def test_send_typing_retries_without_general_thread_when_not_found():
 
 
 @pytest.mark.asyncio
+async def test_send_private_bot_forum_topic_uses_message_thread_id_by_default():
+    """Bot-created private forum topics route with message_thread_id."""
+    adapter = _make_adapter()
+    call_log = []
+
+    async def mock_send_message(**kwargs):
+        call_log.append(dict(kwargs))
+        return SimpleNamespace(message_id=42)
+
+    adapter._bot = SimpleNamespace(send_message=mock_send_message)
+
+    result = await adapter.send(
+        chat_id="123",
+        content="test message",
+        metadata={"thread_id": "99999", "telegram_topic_kind": "message_thread_id"},
+    )
+
+    assert result.success is True
+    assert len(call_log) == 1
+    assert call_log[0]["chat_id"] == 123
+    assert call_log[0]["message_thread_id"] == 99999
+    assert call_log[0]["direct_messages_topic_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_send_private_direct_messages_topic_uses_direct_messages_topic_id_when_marked():
+    """Client direct-message topics route with direct_messages_topic_id only when explicitly marked."""
+    adapter = _make_adapter()
+    call_log = []
+
+    async def mock_send_message(**kwargs):
+        call_log.append(dict(kwargs))
+        return SimpleNamespace(message_id=42)
+
+    adapter._bot = SimpleNamespace(send_message=mock_send_message)
+
+    result = await adapter.send(
+        chat_id="123",
+        content="test message",
+        metadata={"thread_id": "99999", "telegram_topic_kind": "direct_messages_topic"},
+    )
+
+    assert result.success is True
+    assert len(call_log) == 1
+    assert call_log[0]["chat_id"] == 123
+    assert call_log[0]["message_thread_id"] is None
+    assert call_log[0]["direct_messages_topic_id"] == 99999
+
+
+@pytest.mark.asyncio
+async def test_send_group_topic_still_uses_message_thread_id():
+    """Group/supergroup forum topics must keep using message_thread_id."""
+    adapter = _make_adapter()
+    call_log = []
+
+    async def mock_send_message(**kwargs):
+        call_log.append(dict(kwargs))
+        return SimpleNamespace(message_id=42)
+
+    adapter._bot = SimpleNamespace(send_message=mock_send_message)
+
+    result = await adapter.send(
+        chat_id="-100123",
+        content="test message",
+        metadata={"thread_id": "99999"},
+    )
+
+    assert result.success is True
+    assert len(call_log) == 1
+    assert call_log[0]["chat_id"] == -100123
+    assert call_log[0]["message_thread_id"] == 99999
+    assert call_log[0]["direct_messages_topic_id"] is None
+
+
+@pytest.mark.asyncio
 async def test_send_retries_without_thread_on_thread_not_found():
     """When message_thread_id causes 'thread not found', retry without it."""
     adapter = _make_adapter()
@@ -196,7 +298,7 @@ async def test_send_retries_without_thread_on_thread_not_found():
     adapter._bot = SimpleNamespace(send_message=mock_send_message)
 
     result = await adapter.send(
-        chat_id="123",
+        chat_id="-100123",
         content="test message",
         metadata={"thread_id": "99999"},
     )

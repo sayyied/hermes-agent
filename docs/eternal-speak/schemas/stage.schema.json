@@ -1,0 +1,273 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://eternalspeak.local/schemas/eternal_speak_stages.schema.json",
+  "title": "Eternal Speak Stages",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][A-Za-z0-9_.-]+)?$"
+    },
+    "program_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+    },
+    "stages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "order",
+          "track_id",
+          "title",
+          "cefr_band",
+          "program_role",
+          "lesson_shell_count_range",
+          "prerequisite_stage_ids",
+          "entry_gate_id",
+          "exit_gate_id",
+          "release_batch",
+          "product_phase",
+          "core_graduation_required",
+          "user_facing_promise",
+          "key_outputs",
+          "default_tutor_modes"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+          },
+          "order": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "track_id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+          },
+          "title": {
+            "type": "string"
+          },
+          "cefr_band": {
+            "type": "string",
+            "enum": [
+              "pre_a",
+              "a1",
+              "a2",
+              "b1",
+              "b2",
+              "c1",
+              "c2",
+              "post_b2_to_c",
+              "alumni",
+              "mixed"
+            ]
+          },
+          "program_role": {
+            "type": "string"
+          },
+          "lesson_shell_count_range": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "min",
+                  "max",
+                  "unit_ids"
+                ],
+                "properties": {
+                  "min": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "max": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "unit_ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+                    },
+                    "uniqueItems": true
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string"
+                  },
+                  "monthly_challenges": {
+                    "type": "boolean"
+                  },
+                  "quarterly_mini_defenses": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            ]
+          },
+          "prerequisite_stage_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+            },
+            "uniqueItems": true
+          },
+          "entry_gate_id": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "exit_gate_id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+          },
+          "secondary_gate_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+            },
+            "uniqueItems": true
+          },
+          "release_batch": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+          },
+          "product_phase": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+          },
+          "core_graduation_required": {
+            "type": "boolean"
+          },
+          "user_facing_promise": {
+            "type": "string"
+          },
+          "key_outputs": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+            },
+            "uniqueItems": true
+          },
+          "default_tutor_modes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+            },
+            "uniqueItems": true
+          }
+        }
+      },
+      "minItems": 1
+    }
+  },
+  "required": [
+    "schema_version",
+    "program_id",
+    "stages"
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][A-Za-z0-9_.-]+)?$"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "planned",
+        "canonical_seed",
+        "review_ready",
+        "in_review",
+        "approved",
+        "published",
+        "deprecated",
+        "blocked"
+      ]
+    },
+    "refList": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+      },
+      "uniqueItems": true
+    },
+    "stringList": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "sourceLicenseStatus": {
+      "type": "string",
+      "enum": [
+        "original_internal",
+        "licensed",
+        "public_domain",
+        "creative_commons_reviewed",
+        "inspiration_only_unless_licensed",
+        "not_licensed_for_content_reuse",
+        "unknown_block_publish",
+        "needs_legal_review"
+      ]
+    },
+    "reviewState": {
+      "type": "string",
+      "enum": [
+        "not_started",
+        "draft",
+        "review_ready",
+        "in_review",
+        "changes_requested",
+        "approved",
+        "blocked",
+        "published",
+        "deprecated"
+      ]
+    },
+    "cefrBand": {
+      "type": "string",
+      "enum": [
+        "pre_a",
+        "a1",
+        "a2",
+        "b1",
+        "b2",
+        "c1",
+        "c2",
+        "post_b2_to_c",
+        "alumni",
+        "mixed"
+      ]
+    }
+  }
+}

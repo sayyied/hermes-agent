@@ -332,8 +332,8 @@ def test_current_sha_cache_expires_after_ttl(tmp_path, monkeypatch):
 # _trigger_stale_code_restart — idempotency preserved
 # ---------------------------------------------------------------------------
 
-def test_trigger_stale_code_restart_is_idempotent(tmp_path):
-    """Calling _trigger_stale_code_restart twice only requests restart once."""
+def test_trigger_stale_code_restart_is_idempotent_without_restart(tmp_path):
+    """Legacy stale-code trigger is safe: it never requests restart directly."""
     sha = "a" * 40
     _make_git_repo(tmp_path, sha=sha)
     runner = _make_runner(tmp_path, boot_sha=sha)
@@ -350,12 +350,12 @@ def test_trigger_stale_code_restart_is_idempotent(tmp_path):
     runner._trigger_stale_code_restart()
     runner._trigger_stale_code_restart()
 
-    assert len(calls) == 1
+    assert calls == []
     assert runner._stale_code_restart_triggered is True
 
 
-def test_trigger_stale_code_restart_survives_request_failure(tmp_path):
-    """If request_restart raises, we swallow and mark as triggered anyway."""
+def test_trigger_stale_code_restart_does_not_call_failing_request_restart(tmp_path):
+    """Even a failing request_restart hook is not touched by stale-code trigger."""
     sha = "a" * 40
     _make_git_repo(tmp_path, sha=sha)
     runner = _make_runner(tmp_path, boot_sha=sha)
@@ -365,10 +365,8 @@ def test_trigger_stale_code_restart_survives_request_failure(tmp_path):
 
     runner.request_restart = boom
 
-    # Should not raise
     runner._trigger_stale_code_restart()
 
-    # Marked triggered so we don't retry on every subsequent message
     assert runner._stale_code_restart_triggered is True
 
 

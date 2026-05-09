@@ -91,12 +91,20 @@ class GatewayStreamConsumer:
         chat_id: str,
         config: Optional[StreamConsumerConfig] = None,
         metadata: Optional[dict] = None,
+        reply_to: Optional[str] = None,
         on_new_message: Optional[callable] = None,
     ):
         self.adapter = adapter
         self.chat_id = chat_id
         self.cfg = config or StreamConsumerConfig()
         self.metadata = metadata
+        # Original inbound platform message to anchor fresh streaming sends.
+        # Topic routing can fail independently (Telegram returns "message
+        # thread not found" for stale/private topic ids). When that happens,
+        # carrying reply_to gives the platform one more concrete anchor so the
+        # visible reply stays attached to the user's message instead of falling
+        # into the root chat/thread.
+        self.reply_to = str(reply_to) if reply_to is not None else None
         # Fired whenever a fresh content bubble is created on the platform
         # (first-send of a new message, commentary, overflow chunk, or
         # fallback continuation). The gateway uses this to linearize the
@@ -541,7 +549,7 @@ class GatewayStreamConsumer:
             result = await self.adapter.send(
                 chat_id=self.chat_id,
                 content=text,
-                reply_to=reply_to_id,
+                reply_to=reply_to_id or self.reply_to,
                 metadata=meta,
             )
             if result.success and result.message_id:
@@ -650,6 +658,7 @@ class GatewayStreamConsumer:
                 result = await self.adapter.send(
                     chat_id=self.chat_id,
                     content=chunk,
+                    reply_to=self.reply_to,
                     metadata=self.metadata,
                 )
                 if result.success:
@@ -725,6 +734,7 @@ class GatewayStreamConsumer:
             result = await self.adapter.send(
                 chat_id=self.chat_id,
                 content=tail,
+                reply_to=self.reply_to,
                 metadata=self.metadata,
             )
             if result.success:
@@ -762,6 +772,7 @@ class GatewayStreamConsumer:
             result = await self.adapter.send(
                 chat_id=self.chat_id,
                 content=text,
+                reply_to=self.reply_to,
                 metadata=self.metadata,
             )
             # Note: do NOT set _already_sent = True here.
@@ -814,6 +825,7 @@ class GatewayStreamConsumer:
             result = await self.adapter.send(
                 chat_id=self.chat_id,
                 content=text,
+                reply_to=self.reply_to,
                 metadata=self.metadata,
             )
         except Exception as e:
@@ -983,6 +995,7 @@ class GatewayStreamConsumer:
                 result = await self.adapter.send(
                     chat_id=self.chat_id,
                     content=text,
+                    reply_to=self.reply_to,
                     metadata=self.metadata,
                 )
                 if result.success:

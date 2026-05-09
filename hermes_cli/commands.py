@@ -767,6 +767,18 @@ def _collect_gateway_skill_entries(
     except Exception:
         pass
 
+    # For Telegram, keep selected first-party skills visible even when the
+    # alphabetical skill list overflows the Bot API's 100-command cap.
+    if platform == "telegram" and skill_triples:
+        pinned_order = {cmd_key: idx for idx, cmd_key in enumerate(_TELEGRAM_PINNED_SKILL_COMMANDS)}
+        skill_triples.sort(
+            key=lambda entry: (
+                0 if entry[2] in pinned_order else 1,
+                pinned_order.get(entry[2], 0),
+                entry[2],
+            )
+        )
+
     # Clamp names; cmd_key is passed through as extra payload so it survives
     # any clamp-induced renames.
     skill_triples = _clamp_command_names(skill_triples, reserved_names)
@@ -779,6 +791,12 @@ def _collect_gateway_skill_entries(
 
     return all_entries[:max_slots], hidden_count
 
+
+# Skill commands that should stay visible in Telegram's capped 100-command menu.
+# Telegram only has room for a subset of installed skills after core commands;
+# high-value first-party skills listed here are promoted ahead of the
+# alphabetical skill overflow without changing their runtime dispatch path.
+_TELEGRAM_PINNED_SKILL_COMMANDS: tuple[str, ...] = ("/hyperframes",)
 
 # ---------------------------------------------------------------------------
 # Platform-specific wrappers

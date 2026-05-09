@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Eternal Speak AI Tutor Safety Validation",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "safe_to_show",
+    "risk_level",
+    "reasons",
+    "safe_alternative",
+    "human_review_required"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string"
+    },
+    "safe_to_show": {
+      "type": "boolean"
+    },
+    "risk_level": {
+      "type": "string",
+      "enum": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "block"
+      ]
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "safe_alternative": {
+      "type": "string"
+    },
+    "human_review_required": {
+      "type": "boolean"
+    }
+  }
+}

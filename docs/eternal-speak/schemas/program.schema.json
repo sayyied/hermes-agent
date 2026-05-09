@@ -1,0 +1,391 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://eternalspeak.local/schemas/eternal_speak_program.schema.json",
+  "title": "Eternal Speak Program",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][A-Za-z0-9_.-]+)?$"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+    },
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "planned",
+        "canonical_seed",
+        "review_ready",
+        "in_review",
+        "approved",
+        "published",
+        "deprecated",
+        "blocked"
+      ]
+    },
+    "language": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "learner_base",
+        "flagship_dialect"
+      ],
+      "properties": {
+        "target": {
+          "type": "string"
+        },
+        "learner_base": {
+          "type": "string"
+        },
+        "flagship_dialect": {
+          "type": "string"
+        }
+      }
+    },
+    "dialect_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "primary",
+        "transferability",
+        "later_options",
+        "guardrail"
+      ],
+      "properties": {
+        "primary": {
+          "type": "string"
+        },
+        "transferability": {
+          "type": "string"
+        },
+        "later_options": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "guardrail": {
+          "type": "string"
+        }
+      }
+    },
+    "graduation_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "core_graduation_level",
+        "core_graduation_gate_id",
+        "c_level_policy",
+        "alumni_policy",
+        "claim_guardrail"
+      ],
+      "properties": {
+        "core_graduation_level": {
+          "type": "string"
+        },
+        "core_graduation_gate_id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+        },
+        "c_level_policy": {
+          "type": "string"
+        },
+        "alumni_policy": {
+          "type": "string"
+        },
+        "claim_guardrail": {
+          "type": "string"
+        }
+      }
+    },
+    "lesson_shell_totals": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "a_level",
+        "b_level",
+        "c_level",
+        "core_graduation_a_to_b",
+        "full_fixed_a_to_c",
+        "alumni"
+      ],
+      "properties": {
+        "a_level": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "min",
+            "max"
+          ],
+          "properties": {
+            "min": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "max": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "b_level": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "min",
+            "max"
+          ],
+          "properties": {
+            "min": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "max": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "c_level": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "min",
+            "max"
+          ],
+          "properties": {
+            "min": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "max": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "core_graduation_a_to_b": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "min",
+            "max"
+          ],
+          "properties": {
+            "min": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "max": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "full_fixed_a_to_c": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "min",
+            "max"
+          ],
+          "properties": {
+            "min": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "max": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "alumni": {
+          "type": "string"
+        }
+      }
+    },
+    "track_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+      },
+      "uniqueItems": true
+    },
+    "stage_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+      },
+      "uniqueItems": true
+    },
+    "major_gate_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+      },
+      "uniqueItems": true
+    },
+    "source_docs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "content_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "production_content",
+        "learncraft_and_book_sources",
+        "no_copying"
+      ],
+      "properties": {
+        "production_content": {
+          "type": "string"
+        },
+        "learncraft_and_book_sources": {
+          "type": "string"
+        },
+        "no_copying": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "privacy_policy_seed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "raw_audio_default",
+        "analytics_default",
+        "sharing_default"
+      ],
+      "properties": {
+        "raw_audio_default": {
+          "type": "string"
+        },
+        "analytics_default": {
+          "type": "string"
+        },
+        "sharing_default": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "slug",
+    "title",
+    "status",
+    "language",
+    "dialect_policy",
+    "graduation_policy",
+    "lesson_shell_totals",
+    "track_ids",
+    "stage_ids",
+    "major_gate_ids",
+    "content_policy",
+    "privacy_policy_seed"
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][A-Za-z0-9_.-]+)?$"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "planned",
+        "canonical_seed",
+        "review_ready",
+        "in_review",
+        "approved",
+        "published",
+        "deprecated",
+        "blocked"
+      ]
+    },
+    "refList": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+      },
+      "uniqueItems": true
+    },
+    "stringList": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "sourceLicenseStatus": {
+      "type": "string",
+      "enum": [
+        "original_internal",
+        "licensed",
+        "public_domain",
+        "creative_commons_reviewed",
+        "inspiration_only_unless_licensed",
+        "not_licensed_for_content_reuse",
+        "unknown_block_publish",
+        "needs_legal_review"
+      ]
+    },
+    "reviewState": {
+      "type": "string",
+      "enum": [
+        "not_started",
+        "draft",
+        "review_ready",
+        "in_review",
+        "changes_requested",
+        "approved",
+        "blocked",
+        "published",
+        "deprecated"
+      ]
+    },
+    "cefrBand": {
+      "type": "string",
+      "enum": [
+        "pre_a",
+        "a1",
+        "a2",
+        "b1",
+        "b2",
+        "c1",
+        "c2",
+        "post_b2_to_c",
+        "alumni",
+        "mixed"
+      ]
+    }
+  }
+}

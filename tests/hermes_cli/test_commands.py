@@ -968,6 +968,41 @@ class TestTelegramMenuCommands:
         menu_names = {name for name, _ in menu}
         assert "lcm" in menu_names
 
+    def test_pinned_hyperframes_skill_survives_telegram_menu_cap(self, tmp_path, monkeypatch):
+        """Pinned first-party skills should beat alphabetical overflow in Telegram."""
+        from unittest.mock import patch
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        fake_skills_dir = tmp_path / "skills"
+        fake_skills_dir.mkdir(exist_ok=True)
+        fake_cmds = {
+            "/alpha-skill": {
+                "name": "alpha-skill",
+                "description": "Alphabetically first skill",
+                "skill_md_path": f"{fake_skills_dir}/alpha-skill/SKILL.md",
+                "skill_dir": f"{fake_skills_dir}/alpha-skill",
+            },
+            "/hyperframes": {
+                "name": "hyperframes",
+                "description": "Create HTML-based video compositions",
+                "skill_md_path": f"{fake_skills_dir}/hyperframes/SKILL.md",
+                "skill_dir": f"{fake_skills_dir}/hyperframes",
+            },
+        }
+
+        core_count = len(telegram_bot_commands())
+        with (
+            patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds),
+            patch("tools.skills_tool.SKILLS_DIR", fake_skills_dir),
+            patch("agent.skill_utils.get_external_skills_dirs", return_value=[]),
+        ):
+            menu, hidden = telegram_menu_commands(max_commands=core_count + 1)
+
+        menu_names = {n for n, _ in menu}
+        assert "hyperframes" in menu_names
+        assert "alpha_skill" not in menu_names
+        assert hidden == 1
+
     def test_excludes_telegram_disabled_skills(self, tmp_path, monkeypatch):
         """Skills disabled for telegram should not appear in the menu."""
         from unittest.mock import patch, MagicMock
