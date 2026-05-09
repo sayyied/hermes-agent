@@ -619,41 +619,6 @@ def register_cli(parent: argparse.ArgumentParser) -> None:
     )
     p_audit.set_defaults(func=_cmd_audit)
 
-    p_plan = subs.add_parser(
-        "plan",
-        help="Generate a Curator dry-run approval plan without mutating skills or state",
-    )
-    p_plan.add_argument(
-        "--format",
-        choices=("text", "json"),
-        default="text",
-        help="Output format when not writing report files (default: text)",
-    )
-    p_plan.add_argument(
-        "--write",
-        action="store_true",
-        help="Write PLAN.json/PLAN.md under logs/curator-plans/",
-    )
-    p_plan.add_argument(
-        "--output-dir",
-        help="Optional directory for --write reports (default: <HERMES_HOME>/logs/curator-plans)",
-    )
-    p_plan.set_defaults(func=_cmd_plan)
-
-    p_apply = subs.add_parser(
-        "apply",
-        help="Apply explicitly approved actions from a reviewed Curator PLAN.json",
-    )
-    p_apply.add_argument("--plan", help="Path to PLAN.json")
-    p_apply.add_argument("--approval-file", help="Alias for --plan")
-    p_apply.add_argument(
-        "--action-id",
-        action="append",
-        default=[],
-        help="Approved action id to apply; repeat for multiple actions",
-    )
-    p_apply.set_defaults(func=_cmd_apply)
-
     subs.add_parser("list-archived", help="List archived skills")         .set_defaults(func=_cmd_list_archived)
 
     p_archive = subs.add_parser(

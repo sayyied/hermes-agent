@@ -415,10 +415,10 @@ class TelegramAdapter(BasePlatformAdapter):
         # sendMessage and sendChatAction treat thread id "1" (the forum General
         # topic) differently: sends reject message_thread_id=1 and must omit it,
         # but sendChatAction needs message_thread_id=1 to place the typing
-        # bubble in the General topic. For private chats/direct-message topics,
-        # omit the forum thread id because sendChatAction has no
-        # direct_messages_topic_id fallback and a wrong id can misplace/fail.
-        if not thread_id or cls._is_private_chat_id(chat_id):
+        # bubble in the General topic. For private/direct-message topics,
+        # attempt the inbound topic id once and swallow failures; do not retry
+        # without a topic because that can show typing in the root/All Messages.
+        if not thread_id:
             return None
         return int(thread_id)
 

@@ -58,22 +58,69 @@ _GIT_SHA_CACHE_TTL_SECS = 10.0
 
 
 def _read_git_head_sha(repo_root: Path) -> Optional[str]:
-    """Return the current git HEAD SHA for repo_root, or None on failure."""
+    """Return the git HEAD SHA for ``repo_root``, or None if unavailable.
+
+    Reads ``.git/HEAD`` directly and follows symbolic refs/worktree common
+    dirs. This avoids subprocess overhead in long-lived gateways and works in
+    tests/fake repos where shelling out to git is either unavailable or unsafe.
+    """
     try:
-        result = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=repo_root,
-            capture_output=True,
-            text=True,
-            timeout=2,
-            check=False,
-        )
+        git_dir = repo_root / ".git"
+        if git_dir.is_file():
+            try:
+                content = git_dir.read_text().strip()
+                if content.startswith("gitdir:"):
+                    git_dir = Path(content.split(":", 1)[1].strip())
+                    if not git_dir.is_absolute():
+                        git_dir = (repo_root / git_dir).resolve()
+            except OSError:
+                return None
+        if not git_dir.is_dir():
+            return None
+
+        common_dir = git_dir
+        commondir_file = git_dir / "commondir"
+        if commondir_file.is_file():
+            try:
+                rel = commondir_file.read_text().strip()
+                candidate = (git_dir / rel).resolve() if rel else git_dir
+                if candidate.is_dir():
+                    common_dir = candidate
+            except OSError:
+                pass
+
+        head_path = git_dir / "HEAD"
+        if not head_path.is_file():
+            return None
+        head_content = head_path.read_text().strip()
+        if head_content.startswith("ref:"):
+            ref_rel = head_content.split(":", 1)[1].strip()
+            bases = (git_dir, common_dir) if git_dir != common_dir else (git_dir,)
+            for base in bases:
+                ref_path = base / ref_rel
+                if ref_path.is_file():
+                    try:
+                        sha = ref_path.read_text().strip()
+                    except OSError:
+                        continue
+                    if sha:
+                        return sha
+            packed = common_dir / "packed-refs"
+            if packed.is_file():
+                try:
+                    for line in packed.read_text().splitlines():
+                        line = line.strip()
+                        if not line or line.startswith("#") or line.startswith("^"):
+                            continue
+                        parts = line.split(None, 1)
+                        if len(parts) == 2 and parts[1] == ref_rel:
+                            return parts[0] or None
+                except OSError:
+                    return None
+            return None
+        return head_content or None
     except Exception:
         return None
-    if result.returncode != 0:
-        return None
-    sha = (result.stdout or "").strip()
-    return sha or None
 
 
 def _telegramize_command_mentions(text: str, platform: Any) -> str:
