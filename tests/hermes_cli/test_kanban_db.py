@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import os
+import sqlite3
 import time
 from pathlib import Path
 
@@ -47,9 +48,72 @@ def test_init_creates_expected_tables(kanban_home):
     assert {"tasks", "task_links", "task_comments", "task_events"} <= names
 
 
+def test_optional_column_migration_tolerates_duplicate_column_race():
+    """Cold-started gateways can race on additive SQLite ALTER TABLEs."""
+
+    class FakeResult(list):
+        def fetchone(self):
+            return self[0] if self else None
+
+        def fetchall(self):
+            return list(self)
+
+    class FakeConn:
+        def __init__(self):
+            self.task_cols = {
+                "id",
+                "title",
+                "body",
+                "assignee",
+                "status",
+                "priority",
+                "created_by",
+                "created_at",
+                "started_at",
+                "completed_at",
+                "workspace_kind",
+                "workspace_path",
+                "claim_lock",
+                "claim_expires",
+                "spawn_failures",
+                "last_spawn_error",
+            }
+            self.event_cols = {"id", "task_id", "kind", "created_at", "payload"}
+            self.duplicate_injected = False
+
+        def execute(self, sql, *args):
+            if sql == "PRAGMA table_info(tasks)":
+                return FakeResult({"name": c} for c in sorted(self.task_cols))
+            if sql == "PRAGMA table_info(task_events)":
+                return FakeResult({"name": c} for c in sorted(self.event_cols))
+            if "sqlite_master" in sql:
+                return FakeResult()
+            if sql.startswith("ALTER TABLE tasks ADD COLUMN "):
+                col = sql.split("ADD COLUMN ", 1)[1].split()[0]
+                if col == "consecutive_failures" and not self.duplicate_injected:
+                    self.duplicate_injected = True
+                    self.task_cols.add(col)
+                    raise sqlite3.OperationalError(
+                        "duplicate column name: consecutive_failures"
+                    )
+                self.task_cols.add(col)
+                return FakeResult()
+            if sql.startswith("ALTER TABLE task_events ADD COLUMN "):
+                col = sql.split("ADD COLUMN ", 1)[1].split()[0]
+                self.event_cols.add(col)
+                return FakeResult()
+            return FakeResult()
+
+    conn = FakeConn()
+    kb._migrate_add_optional_columns(conn)  # should swallow duplicate-column race
+    assert "consecutive_failures" in conn.task_cols
+    assert conn.duplicate_injected is True
+
+
 # ---------------------------------------------------------------------------
 # Task creation + status inference
 # ---------------------------------------------------------------------------
+
 
 def test_create_task_no_parents_is_ready(kanban_home):
     with kb.connect() as conn:

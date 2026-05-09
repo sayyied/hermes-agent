@@ -962,15 +962,39 @@ def init_db(
 def _migrate_add_optional_columns(conn: sqlite3.Connection) -> None:
     """Add columns that were introduced after v1 release to legacy DBs.
 
-    Called by ``init_db`` so opening an old DB is always safe.
+    Called by ``init_db`` so opening an old DB is always safe. Multiple
+    gateway/profile processes can cold-start at the same time after a host
+    reboot, so each additive column migration must also tolerate another
+    process winning the same ``ALTER TABLE`` race between our PRAGMA snapshot
+    and the DDL statement.
     """
     cols = {row["name"] for row in conn.execute("PRAGMA table_info(tasks)")}
-    if "tenant" not in cols:
-        conn.execute("ALTER TABLE tasks ADD COLUMN tenant TEXT")
-    if "result" not in cols:
-        conn.execute("ALTER TABLE tasks ADD COLUMN result TEXT")
-    if "idempotency_key" not in cols:
-        conn.execute("ALTER TABLE tasks ADD COLUMN idempotency_key TEXT")
+
+    def add_task_column(name: str, ddl: str) -> bool:
+        """Add a missing task column; return True only when this call added it."""
+        nonlocal cols
+        if name in cols:
+            return False
+        try:
+            conn.execute(ddl)
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc).lower():
+                raise
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(tasks)")}
+            if name in cols:
+                return False
+            raise
+        cols.add(name)
+        return True
+
+    if add_task_column("tenant", "ALTER TABLE tasks ADD COLUMN tenant TEXT"):
+        pass
+    if add_task_column("result", "ALTER TABLE tasks ADD COLUMN result TEXT"):
+        pass
+    if add_task_column(
+        "idempotency_key",
+        "ALTER TABLE tasks ADD COLUMN idempotency_key TEXT",
+    ):
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_tasks_idempotency "
             "ON tasks(idempotency_key)"
@@ -988,56 +1012,69 @@ def _migrate_add_optional_columns(conn: sqlite3.Connection) -> None:
     # ADD-first-then-copy is tolerant of both shapes and preserves
     # historical counter values when the legacy columns do exist.
     #
-    # NOTE: ``cols`` reflects the schema at entry to this function and is
-    # not refreshed between ALTER TABLE calls.  Every guard below checks
-    # the *original* snapshot; this is intentional and safe as long as
-    # no step depends on a column added by a previous step in the same call.
-    if "consecutive_failures" not in cols:
+    if add_task_column(
+        "consecutive_failures",
+        "ALTER TABLE tasks ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0",
+    ) and "spawn_failures" in cols:
         conn.execute(
-            "ALTER TABLE tasks ADD COLUMN consecutive_failures "
-            "INTEGER NOT NULL DEFAULT 0"
+            "UPDATE tasks SET consecutive_failures = COALESCE(spawn_failures, 0)"
         )
-        if "spawn_failures" in cols:
-            conn.execute(
-                "UPDATE tasks SET consecutive_failures = COALESCE(spawn_failures, 0)"
-            )
-    if "worker_pid" not in cols:
-        conn.execute("ALTER TABLE tasks ADD COLUMN worker_pid INTEGER")
-    if "last_failure_error" not in cols:
-        conn.execute("ALTER TABLE tasks ADD COLUMN last_failure_error TEXT")
-        if "last_spawn_error" in cols:
-            conn.execute(
-                "UPDATE tasks SET last_failure_error = last_spawn_error"
-            )
-    if "max_runtime_seconds" not in cols:
-        conn.execute("ALTER TABLE tasks ADD COLUMN max_runtime_seconds INTEGER")
-    if "last_heartbeat_at" not in cols:
-        conn.execute("ALTER TABLE tasks ADD COLUMN last_heartbeat_at INTEGER")
-    if "current_run_id" not in cols:
-        conn.execute("ALTER TABLE tasks ADD COLUMN current_run_id INTEGER")
-    if "workflow_template_id" not in cols:
-        conn.execute("ALTER TABLE tasks ADD COLUMN workflow_template_id TEXT")
-    if "current_step_key" not in cols:
-        conn.execute("ALTER TABLE tasks ADD COLUMN current_step_key TEXT")
-    if "skills" not in cols:
-        # JSON array of skill names the dispatcher force-loads into the
-        # worker (additive to the built-in `kanban-worker`). NULL is fine
-        # for existing rows.
-        conn.execute("ALTER TABLE tasks ADD COLUMN skills TEXT")
+    add_task_column("worker_pid", "ALTER TABLE tasks ADD COLUMN worker_pid INTEGER")
+    if (
+        add_task_column(
+            "last_failure_error",
+            "ALTER TABLE tasks ADD COLUMN last_failure_error TEXT",
+        )
+        and "last_spawn_error" in cols
+    ):
+        conn.execute("UPDATE tasks SET last_failure_error = last_spawn_error")
+    add_task_column(
+        "max_runtime_seconds",
+        "ALTER TABLE tasks ADD COLUMN max_runtime_seconds INTEGER",
+    )
+    add_task_column(
+        "last_heartbeat_at",
+        "ALTER TABLE tasks ADD COLUMN last_heartbeat_at INTEGER",
+    )
+    add_task_column("current_run_id", "ALTER TABLE tasks ADD COLUMN current_run_id INTEGER")
+    add_task_column(
+        "workflow_template_id",
+        "ALTER TABLE tasks ADD COLUMN workflow_template_id TEXT",
+    )
+    add_task_column("current_step_key", "ALTER TABLE tasks ADD COLUMN current_step_key TEXT")
+    # JSON array of skill names the dispatcher force-loads into the worker
+    # (additive to the built-in `kanban-worker`). NULL is fine for existing
+    # rows.
+    add_task_column("skills", "ALTER TABLE tasks ADD COLUMN skills TEXT")
 
-    if "max_retries" not in cols:
-        # Per-task override for the consecutive-failure circuit breaker.
-        # NULL = fall through to the dispatcher-level ``kanban.failure_limit``
-        # config, then ``DEFAULT_FAILURE_LIMIT``. Existing rows get NULL,
-        # which is the correct default (they keep the global behaviour
-        # they were getting before the column existed).
-        conn.execute("ALTER TABLE tasks ADD COLUMN max_retries INTEGER")
+    # Per-task override for the consecutive-failure circuit breaker.
+    # NULL = fall through to the dispatcher-level ``kanban.failure_limit``
+    # config, then ``DEFAULT_FAILURE_LIMIT``. Existing rows get NULL,
+    # which is the correct default (they keep the global behaviour
+    # they were getting before the column existed).
+    add_task_column("max_retries", "ALTER TABLE tasks ADD COLUMN max_retries INTEGER")
 
     # task_events gained a run_id column; back-fill it as NULL for
     # historical events (they predate runs and can't be attributed).
     ev_cols = {row["name"] for row in conn.execute("PRAGMA table_info(task_events)")}
-    if "run_id" not in ev_cols:
-        conn.execute("ALTER TABLE task_events ADD COLUMN run_id INTEGER")
+
+    def add_event_column(name: str, ddl: str) -> bool:
+        nonlocal ev_cols
+        if name in ev_cols:
+            return False
+        try:
+            conn.execute(ddl)
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc).lower():
+                raise
+            ev_cols = {row["name"] for row in conn.execute("PRAGMA table_info(task_events)")}
+            if name in ev_cols:
+                return False
+            raise
+        ev_cols.add(name)
+        return True
+
+    if add_event_column("run_id", "ALTER TABLE task_events ADD COLUMN run_id INTEGER"):
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_events_run "
             "ON task_events(run_id, id)"
