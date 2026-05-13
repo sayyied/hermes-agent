@@ -47,3 +47,8 @@ Weekly active learners who complete a meaningful speaking session, receive actio
 ## Core Differentiator
 
 Eternal Speak should be the language app users can graduate from: not an infinite streak machine, but a completion-oriented academy with measurable speaking capability, capstone assessments, certificates, and an alumni mode for maintenance and mastery.
+
+
+## Real-time AI voice architecture
+
+- `llm_access/realtime_voice_architecture.md` — voice-first product thesis, backend-brokered live sessions, Google/Gemini candidate posture, quotas, and provider-readiness measurement gates.

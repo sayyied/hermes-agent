@@ -16,6 +16,24 @@ This spec defines the tutor product surface, UX flows, feedback schema, speech p
 - **Privacy by design:** voice data is sensitive biometric-adjacent data; collect the minimum needed, explain why, and allow deletion.
 - **Viral proof, not vanity:** shareable artifacts should show before/after growth, completed capstones, and graduation milestones without exposing private audio by default.
 
+## 2.1 Real-Time Voice Product Requirement
+
+Real-time AI voice is a non-negotiable core feature, not a potential premium-only enhancement. Eternal Speak's thesis is that learners become capable speakers through live spoken interaction, not just text chat, static drills, or delayed feedback.
+
+Product implications:
+
+- Conversation Coach, Roleplay Partner, Pronunciation Coach, Profe Mode, and later Examinador/Alumni modes must support live spoken interaction where the learning value depends on turn-taking.
+- Cost efficiency must be handled through server-side routing, quotas, session limits, caching, and tier design; it must not downgrade the core product into a non-real-time chatbot.
+- The default voice identity should be Mexican-first while avoiding stereotypes and preserving broadly transferable Spanish.
+- Live sessions should optimize for short tutor turns, learner speaking time, stuck-state rescue, and post-session structured feedback.
+- The app may offer near-real-time or asynchronous fallbacks during provider/network failure, but the target product experience remains real-time voice.
+
+Provider posture:
+
+- Current candidate default is Google/Gemini for real-time voice, tutor LLM, STT, and TTS, because one provider family may reduce operational complexity.
+- Final provider choice requires measured latency, quality, Spanish/Mexican robustness, and cost evidence before launch or provider-readiness claims.
+- Android still never stores provider API keys or calls providers directly; all live voice sessions are brokered by the backend.
+
 ## 3. Graduation Architecture
 
 ### 3.1 Core Graduation
@@ -613,7 +631,7 @@ Weekly active learners who complete a meaningful speaking session, receive actio
 
 - Tutor onboarding baseline
 - Conversation Coach, Roleplay Partner, Pronunciation Coach, Profe Mode
-- streaming or near-real-time STT
+- real-time AI voice conversation for the core tutor modes, with streaming/near-real-time STT fallback when live voice degrades
 - post-session structured feedback
 - phrase-level pronunciation/intelligibility feedback
 - TTS target audio in Mexican Spanish voice

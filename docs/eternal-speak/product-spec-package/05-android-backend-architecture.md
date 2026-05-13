@@ -37,6 +37,7 @@ This package document inherits the full architecture direction from `../03-andro
 - Content/CMS delivery.
 - Sync.
 - Tutor orchestration.
+- Real-time voice session broker.
 - Speech/STT.
 - TTS.
 - Pronunciation scoring.
@@ -51,6 +52,22 @@ This package document inherits the full architecture direction from `../03-andro
 - Object storage/CDN for audio and content bundles.
 - Event tables for learning analytics.
 - Optional pgvector later for semantic tutor memory/content retrieval.
+
+## Real-Time Voice Architecture Requirement
+
+Real-time voice is a first-class MVP architecture requirement. The Android app should include a dedicated tutor voice session client, but it must not hold provider credentials or connect directly to Google/Gemini, STT, TTS, or pronunciation providers.
+
+Required flow:
+
+1. Android authenticates with Eternal Speak backend.
+2. Android requests a backend-brokered live voice session for a lesson/scenario/mode.
+3. Backend checks entitlement, consent, retention class, provider health, and session budget.
+4. Backend creates/routes the provider session server-side and returns only app-safe session handles/config.
+5. Android streams microphone audio through the approved app/backend channel and renders tutor audio/transcript.
+6. Backend records cost, latency, safety, retention, and quality events without storing raw audio by default.
+7. Backend can downgrade or stop sessions through kill switches if cost, safety, or provider health requires it.
+
+Default provider candidate: Google/Gemini real-time voice-capable stack, plus Google STT/TTS candidates where measured quality/cost supports them. This is a candidate architecture, not provider-readiness approval.
 
 ## Offline MVP
 
@@ -339,6 +356,8 @@ Key APIs:
 - GET /v1/sync/pull.
 - POST /v1/tutor/session.
 - POST /v1/tutor/message.
+- POST /v1/voice/session.
+- POST /v1/voice/session/{id}/end.
 - POST /v1/speech/stt.
 - POST /v1/speech/tts.
 - POST /v1/pronunciation/score.

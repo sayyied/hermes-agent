@@ -3,6 +3,12 @@
 Status: LLM access tier policy  
 Purpose: map subscription tiers to AI/speech access without destroying margin or quality.
 
+## 0. Real-time voice entitlement principle
+
+Real-time AI voice is part of the core value proposition. Tiers should vary the amount, quality, and depth of live voice practice; they should not make the product feel like a text chatbot with voice bolted on.
+
+Voice capacity should be expressed to users as guided speaking practice, live conversation time, oral-board/capstone access, and deeper feedback — not as raw tokens.
+
 ## 1. Tier principle
 
 Never sell vague unlimited AI until measured usage proves it safe. Sell clear value: guided speaking practice, structured feedback, portfolio progress, and graduation support.
@@ -15,8 +21,9 @@ Purpose:
 
 Suggested monthly quota:
 
+- limited live voice sessions sufficient for a first speaking win;
 - tutor turns: 30–60;
-- speech minutes: 5–10;
+- live/speech minutes: 5–10;
 - dynamic TTS: very limited;
 - escalation calls: none or tiny safety-only pool;
 - pronunciation summaries: 3–5;
@@ -32,7 +39,7 @@ Allowed routes:
 Hard stops:
 
 - no high-stakes review;
-- no unlimited roleplay;
+- no unlimited live voice or roleplay;
 - no heavy dynamic TTS;
 - no graduation review.
 
@@ -44,8 +51,9 @@ Purpose:
 
 Suggested monthly quota:
 
+- daily/weekly live speaking practice allowance;
 - tutor turns: 600–1,500;
-- speech minutes: 60–180;
+- live/speech minutes: 60–180;
 - dynamic TTS minutes/characters: capped;
 - escalation calls: 25–75;
 - pronunciation summaries: 50–150;
@@ -66,8 +74,9 @@ Purpose:
 
 Suggested monthly quota:
 
+- heavier live voice practice allowance for Alumni/Mastery;
 - tutor turns: 2,000–5,000;
-- speech minutes: 240–600;
+- live/speech minutes: 240–600;
 - higher dynamic TTS quota;
 - escalation calls: 100–250;
 - advanced feedback summaries;

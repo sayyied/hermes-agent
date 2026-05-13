@@ -11,6 +11,41 @@ The backend provider router is the only component allowed to choose or call exte
 
 ## 2. Route classes
 
+### `voice_realtime_primary`
+
+Default candidate: Google/Gemini real-time voice-capable route, pending measured provider approval.
+
+Use for core product experiences where live spoken turn-taking is the learning value:
+
+- Conversation Coach;
+- Roleplay Partner;
+- Pronunciation Coach live retry loops;
+- Profe Mode live correction;
+- Compadre/Comadre daily speaking habit;
+- Examinador/capstone simulations only after assessment gates approve them.
+
+Requirements:
+
+- backend-brokered session only; Android receives no provider key;
+- entitlement, consent, retention, and cost budget checked before session creation;
+- hard max session duration and monthly voice-minute budget;
+- short tutor turns and anti-overtalk policy;
+- server-side logging of latency, cost, provider, route, fallback, and quality signals;
+- no raw audio persistence by default;
+- graceful fallback to `voice_realtime_fallback`, `stt_transcription` + `llm_escalation_quality` + `tts_dynamic`, or text-only mode when necessary.
+
+### `voice_realtime_fallback`
+
+Use when the primary live voice route is unavailable, over budget, unhealthy, or fails latency/quality checks.
+
+Allowed fallback shapes:
+
+- lower-cost live voice model/provider if quality remains acceptable;
+- push-to-talk/turn-based STT + LLM + TTS pipeline;
+- text response with transcript when audio cannot be safely generated.
+
+Fallback must be explicit in UX and cost events. It must not silently claim the same quality as the primary live voice route.
+
 ### `llm_default_lite`
 
 Default route: Gemini 2.5 Flash-Lite or equivalent low-cost quality model.
@@ -126,7 +161,7 @@ Blocked unless validated:
 4. Confirm source/license status is allowed.
 5. Check tier quota and cost budget.
 6. Check provider health and latency.
-7. Choose cheapest route that satisfies quality and safety.
+7. For live speaking modes, choose the cheapest real-time route that satisfies latency, quality, safety, and entitlement; for non-live work, choose the cheapest structured route that satisfies quality and safety.
 8. Validate output.
 9. Escalate only if policy allows.
 10. Emit provider/cost/quality event.
@@ -149,10 +184,12 @@ Any such request is ignored and logged as route-injection attempt.
 
 Recommended:
 
-- Primary LLM default: direct Gemini 2.5 Flash-Lite.
-- Primary LLM escalation: direct Gemini 2.5 Flash or OpenAI mini-class model.
+- Primary real-time voice candidate: Google/Gemini real-time voice-capable route, pending measured approval.
+- Primary LLM default for non-live structured work: direct Gemini 2.5 Flash-Lite or equivalent.
+- Primary tutor quality/escalation route: direct Gemini Flash-class model, OpenAI mini-class model, or equivalent based on measured quality/cost.
+- Rare high-quality review route: Gemini Pro-class model or equivalent only when margin and quality justify it.
 - Fallback/testing router: OpenRouter where useful.
-- STT/TTS/pronunciation: selected by measured bakeoff, not assumption.
+- STT/TTS/pronunciation: Google candidates first for operational simplicity, but final selection is by measured bakeoff, not assumption.
 
 ## 6. Route config fields
 

@@ -3,10 +3,17 @@
 Status: LLM access cost model  
 Purpose: prevent AI spend from silently breaking paid-user margin.
 
+## 0. Voice-first margin principle
+
+Real-time voice is the core product, not an optional luxury. The cost model exists to make live speaking practice economically scalable, not to remove live voice from the product.
+
+Every paid plan should map to a voice-minute/session budget that can support margin after app-store/payment fees, provider spend, storage/bandwidth, support, and human review where applicable.
+
 ## 1. Cost drivers
 
 Track these separately:
 
+- real-time voice session minutes and session creation events;
 - LLM input tokens;
 - LLM output tokens;
 - cached input tokens;
@@ -36,7 +43,7 @@ Directional public anchors at planning time:
 
 For every AI session:
 
-`session_cost = input_tokens * input_rate + output_tokens * output_rate + stt_minutes * stt_rate + tts_chars * tts_rate + pronunciation_calls * pronunciation_rate + storage_bandwidth_cost + review_labor_cost`
+`session_cost = realtime_voice_minutes * realtime_voice_rate + input_tokens * input_rate + output_tokens * output_rate + stt_minutes * stt_rate + tts_chars * tts_rate + pronunciation_calls * pronunciation_rate + storage_bandwidth_cost + review_labor_cost`
 
 The backend should compute estimated cost immediately after each provider call and emit a cost event.
 
@@ -54,6 +61,8 @@ Required fields:
 - tutor_mode;
 - lesson_shell_id;
 - scenario_card_id;
+- realtime_voice_session_id;
+- realtime_voice_seconds;
 - input_tokens;
 - output_tokens;
 - cached_input_tokens;
@@ -80,6 +89,7 @@ Alert when:
 - premium user monthly AI cost exceeds plan margin;
 - escalation rate exceeds baseline;
 - retry rate spikes;
+- real-time voice minutes/session creation rate exceeds tier budget;
 - dynamic TTS usage spikes;
 - provider fallback route is sustained;
 - one user hits suspicious cost velocity;
@@ -92,12 +102,13 @@ Use:
 - prompt compression;
 - short structured outputs;
 - schema validation instead of verbose prose;
-- cheap default route;
+- measured live voice quotas by tier;
+- cheap default route for non-live structured work;
 - selective escalation;
 - TTS cache;
 - static/pre-generated lesson audio;
 - batch jobs for non-urgent reviews;
-- delayed feedback when real-time is unnecessary;
+- delayed/asynchronous feedback when real-time is unnecessary, while preserving real-time voice for core tutor conversation;
 - content-pack context IDs instead of resending full docs.
 
 Do not reduce cost by:
