@@ -26,6 +26,10 @@ tags:
   - name: Graduation
   - name: Providers
   - name: Analytics
+  - name: LiveVoice
+  - name: Billing
+  - name: Support
+  - name: Admin
 paths:
   /v1/auth/session:
     post:
@@ -428,6 +432,94 @@ paths:
           description: Events accepted
         default:
           $ref: '#/components/responses/Error'
+  /v1/live-voice/session:
+    post:
+      tags: [LiveVoice]
+      summary: Create a backend-brokered live voice session
+      description: Backend owns provider credentials, routing, quotas, retention, fallback, and kill switches. Android receives only app-safe session handles.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '201':
+          description: Backend-brokered local live voice session candidate
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LiveVoiceSessionResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/billing/state:
+    get:
+      tags: [Billing]
+      summary: Return backend-owned billing, entitlement, and quota state
+      description: Local no-charge mock surface; no real checkout, subscription mutation, or payment provider call is authorized.
+      responses:
+        '200':
+          description: Billing and quota state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BillingStateResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/support/tickets:
+    post:
+      tags: [Support]
+      summary: Accept a minimized support ticket into the backend-owned local queue
+      description: Raw audio, full transcripts, provider payloads, and billing secrets are rejected before storage.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '202':
+          description: Support ticket accepted locally without external delivery
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupportTicketResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/admin/ops/status:
+    get:
+      tags: [Admin]
+      summary: Return operator status for live voice, billing, support, and observability
+      description: Status only; does not authorize provider readiness, launch readiness, support macro activation, rollback execution, or hotfix execution.
+      responses:
+        '200':
+          description: Operator status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminOpsStatusResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/admin/rollback/hotfix:
+    post:
+      tags: [Admin]
+      summary: Validate rollback/hotfix preflight without executing it
+      description: Dry-run-only local contract for rollback and hotfix rehearsals.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '202':
+          description: Preflight validated with no execution authority
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RollbackHotfixPreflightResponse'
+        default:
+          $ref: '#/components/responses/Error'
 components:
   securitySchemes:
     bearerAuth:
@@ -450,6 +542,98 @@ components:
           schema:
             $ref: '#/components/schemas/ApiError'
   schemas:
+    LiveVoiceSessionResponse:
+      type: object
+      required: [session_id, status, provider_route_id, session_gateway, provider_gateway, provider_configured, auth_entitlement_tier_gate, provider_call_attempted, network_call_attempted, backend_brokered_only, android_direct_provider_allowed, relay_token_is_secret, retention_class, raw_audio_transient_default, full_transcript_analytics_allowed, product_posture, authorization_effect, privacy_retention_analytics_gate, quota_decision, cost_event]
+      properties:
+        session_id: {type: string}
+        status: {type: string}
+        provider_route_id: {type: string}
+        session_gateway: {type: object}
+        provider_gateway: {type: object}
+        provider_configured: {type: boolean}
+        auth_entitlement_tier_gate: {type: object}
+        provider_call_attempted: {type: boolean, enum: [false]}
+        network_call_attempted: {type: boolean, enum: [false]}
+        backend_brokered_only: {type: boolean, enum: [true]}
+        android_direct_provider_allowed: {type: boolean, enum: [false]}
+        relay_token_is_secret: {type: boolean, enum: [false]}
+        retention_class:
+          $ref: '#/components/schemas/RetentionClass'
+        raw_audio_transient_default: {type: boolean, enum: [true]}
+        full_transcript_analytics_allowed: {type: boolean, enum: [false]}
+        product_posture: {type: string, enum: [NOT_READY]}
+        authorization_effect: {type: string, enum: [none]}
+        privacy_retention_analytics_gate: {type: object}
+        quota_decision: {type: object}
+        cost_event: {type: object}
+    BillingStateResponse:
+      type: object
+      required: [billing_mode, entitlement_status, charges_enabled, checkout_allowed, subscription_change_allowed, quota_state, live_voice_entitlement, backend_owns_quota_enforcement, android_receives_provider_credentials, android_direct_provider_call_allowed, real_payment_or_charge_attempted, product_posture, authorization_effect]
+      properties:
+        billing_mode: {type: string, enum: [local_no_charge_mock]}
+        entitlement_status: {type: string}
+        billing_provider: {type: [string, 'null']}
+        charges_enabled: {type: boolean, enum: [false]}
+        checkout_allowed: {type: boolean, enum: [false]}
+        subscription_change_allowed: {type: boolean, enum: [false]}
+        quota_state: {type: object}
+        live_voice_entitlement: {type: object}
+        backend_owns_quota_enforcement: {type: boolean, enum: [true]}
+        android_receives_provider_credentials: {type: boolean, enum: [false]}
+        android_direct_provider_call_allowed: {type: boolean, enum: [false]}
+        real_payment_or_charge_attempted: {type: boolean, enum: [false]}
+        product_posture: {type: string, enum: [NOT_READY]}
+        authorization_effect: {type: string, enum: [none]}
+    SupportTicketResponse:
+      type: object
+      required: [ticket_id, status, category, retention_class, support_ticket_delivery_allowed, support_macro_activation_allowed, admin_handoff_required, raw_audio_retained, full_transcript_retained, provider_payload_retained, billing_secret_retained, product_posture, authorization_effect]
+      properties:
+        ticket_id: {type: string}
+        status: {type: string, enum: [accepted_local_queue]}
+        category: {type: string}
+        retention_class:
+          $ref: '#/components/schemas/RetentionClass'
+        support_ticket_delivery_allowed: {type: boolean, enum: [false]}
+        support_macro_activation_allowed: {type: boolean, enum: [false]}
+        admin_handoff_required: {type: boolean, enum: [true]}
+        raw_audio_retained: {type: boolean, enum: [false]}
+        full_transcript_retained: {type: boolean, enum: [false]}
+        provider_payload_retained: {type: boolean, enum: [false]}
+        billing_secret_retained: {type: boolean, enum: [false]}
+        product_posture: {type: string, enum: [NOT_READY]}
+        authorization_effect: {type: string, enum: [none]}
+    AdminOpsStatusResponse:
+      type: object
+      required: [status, live_voice, billing, observability, support, dashboard_green_claim_allowed, provider_ready_claim_allowed, launch_ready_claim_allowed, product_posture, authorization_effect]
+      properties:
+        status: {type: string}
+        live_voice: {type: object}
+        billing: {type: object}
+        observability: {type: object}
+        support: {type: object}
+        dashboard_green_claim_allowed: {type: boolean, enum: [false]}
+        provider_ready_claim_allowed: {type: boolean, enum: [false]}
+        launch_ready_claim_allowed: {type: boolean, enum: [false]}
+        product_posture: {type: string, enum: [NOT_READY]}
+        authorization_effect: {type: string, enum: [none]}
+    RollbackHotfixPreflightResponse:
+      type: object
+      required: [preflight_id, action, dry_run, status, rollback_execution_allowed, hotfix_execution_allowed, live_voice_route_activation_allowed, provider_call_attempted, network_call_attempted, billing_change_attempted, support_macro_activation_allowed, product_posture, authorization_effect]
+      properties:
+        preflight_id: {type: string}
+        action: {type: string}
+        dry_run: {type: boolean, enum: [true]}
+        status: {type: string, enum: [validated_no_execution]}
+        rollback_execution_allowed: {type: boolean, enum: [false]}
+        hotfix_execution_allowed: {type: boolean, enum: [false]}
+        live_voice_route_activation_allowed: {type: boolean, enum: [false]}
+        provider_call_attempted: {type: boolean, enum: [false]}
+        network_call_attempted: {type: boolean, enum: [false]}
+        billing_change_attempted: {type: boolean, enum: [false]}
+        support_macro_activation_allowed: {type: boolean, enum: [false]}
+        product_posture: {type: string, enum: [NOT_READY]}
+        authorization_effect: {type: string, enum: [none]}
     ApiError:
       type: object
       required: [code, message, retryable, request_id]
