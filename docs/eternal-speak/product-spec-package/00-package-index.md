@@ -18,6 +18,7 @@ Eternal Speak should be the first Spanish app people trust enough to graduate fr
 10. Lessons deferred brief.
 11. Implementation issue set.
 12. Analytics events and QA checklist.
+13. Full feature roadmap and Kanban scope map.
 
 ## Current Product Promise
 
