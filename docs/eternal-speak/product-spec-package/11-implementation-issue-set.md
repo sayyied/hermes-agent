@@ -115,14 +115,15 @@ Acceptance criteria:
 - Recording is stored in app-private storage.
 - Temporary recording retention behavior is documented.
 
-### ES-0103 — Implement STT request flow
+### ES-0103 — Implement backend-brokered live voice and STT request flow
 
 Labels: `area:speech`, `area:backend`, `phase:1-speaking-loop`
 
 Acceptance criteria:
 
-- App uploads audio to backend speech endpoint.
-- Backend calls configured STT provider.
+- App requests a backend-brokered live voice session handle for the speaking loop; Android never calls provider endpoints or stores provider credentials.
+- App uploads/streams audio through the approved app/backend channel.
+- Backend routes configured real-time voice/STT capability server-side, or returns explicit degraded/fallback behavior when live voice is unavailable.
 - Response includes transcript, confidence, timing if available, provider, cost metadata.
 - Low-confidence state returns a retry-friendly UX flag.
 

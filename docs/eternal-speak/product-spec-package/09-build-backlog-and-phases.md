@@ -27,6 +27,7 @@ Epics:
 - onboarding;
 - mic permission;
 - record/playback;
+- backend-brokered real-time voice session flow for core tutor modes;
 - STT integration;
 - tutor structured response;
 - feedback UI;
@@ -35,6 +36,7 @@ Epics:
 Acceptance:
 
 - user records Spanish attempt;
+- backend-brokered live voice path exists for the speaking loop, with clear fallback/degraded behavior;
 - transcript/feedback returns;
 - retry is saved;
 - event analytics recorded.

@@ -14,7 +14,7 @@ Product:
 - Structured Academy shell.
 - Graduation map preview.
 - Today screen with daily plan.
-- AI Tutor chat/speech interface.
+- AI Tutor live speech interface: real-time backend-brokered voice is core MVP behavior, not a text-chat/TTS substitute.
 - Voice recording, playback, and feedback.
 - Roleplay mission engine.
 - Review queue.
@@ -38,6 +38,7 @@ AI:
 - Roleplay Partner.
 - Examinador basics.
 - Structured feedback schema.
+- Real-time backend-brokered voice for core tutor modes, with near-real-time/asynchronous fallback only for degradation — not as the target experience.
 - STT/TTS/LLM provider abstraction.
 - Tutor memory summary.
 - AI safety and grammar QA.

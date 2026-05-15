@@ -300,6 +300,8 @@ Feedback types:
 
 ## 10. Text-to-Speech Strategy
 
+TTS is a component inside the backend-brokered live voice experience, not a substitute for real-time spoken tutoring. A feature that only renders delayed text-to-audio without turn-taking does not satisfy the real-time voice requirement.
+
 Fixed content:
 
 - Use professional native speaker recordings or high-quality licensed/generated audio.

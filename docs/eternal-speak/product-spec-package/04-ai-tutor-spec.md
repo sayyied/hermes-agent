@@ -634,7 +634,7 @@ Weekly active learners who complete a meaningful speaking session, receive actio
 - real-time AI voice conversation for the core tutor modes, with streaming/near-real-time STT fallback when live voice degrades
 - post-session structured feedback
 - phrase-level pronunciation/intelligibility feedback
-- TTS target audio in Mexican Spanish voice
+- TTS target audio in Mexican Spanish voice as one component of the live voice stack, not a replacement for real-time turn-taking
 - learner memory basics
 - privacy controls for audio/transcript deletion
 - Core Graduation readiness signals
