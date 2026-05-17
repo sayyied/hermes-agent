@@ -3,37 +3,38 @@ info:
   title: Eternal Speak MVP API
   version: 0.1.0
   summary: Android-first Mexican Spanish learning app API contracts
-  description: >-
-    MVP OpenAPI surface for auth, consent, content, sync, tutor, speech,
-    signed upload/download, portfolio, graduation, provider routing, analytics,
-    export, and delete requests. Android never receives provider keys.
+  description: MVP OpenAPI surface for auth, consent, content, sync, tutor, speech,
+    signed upload/download, portfolio, graduation, provider routing, analytics, export,
+    and delete requests. Android never receives provider keys.
 servers:
-  - url: https://api.eternalspeak.example.com
-    description: Production placeholder
-  - url: https://staging-api.eternalspeak.example.com
-    description: Staging placeholder
+- url: https://api.eternalspeak.example.com
+  description: Production placeholder
+- url: https://staging-api.eternalspeak.example.com
+  description: Staging placeholder
 security:
-  - bearerAuth: []
+- bearerAuth: []
 tags:
-  - name: Auth
-  - name: Privacy
-  - name: Content
-  - name: Sync
-  - name: Tutor
-  - name: Speech
-  - name: Assets
-  - name: Portfolio
-  - name: Graduation
-  - name: Providers
-  - name: Analytics
-  - name: LiveVoice
-  - name: Billing
-  - name: Support
-  - name: Admin
+- name: Auth
+- name: Privacy
+- name: Content
+- name: Sync
+- name: Tutor
+- name: Speech
+- name: Assets
+- name: Portfolio
+- name: Graduation
+- name: Providers
+- name: Analytics
+- name: LiveVoice
+- name: Missions
+- name: Billing
+- name: Support
+- name: Admin
 paths:
   /v1/auth/session:
     post:
-      tags: [Auth]
+      tags:
+      - Auth
       summary: Create a user session
       security: []
       requestBody:
@@ -53,7 +54,8 @@ paths:
           $ref: '#/components/responses/Error'
   /v1/auth/refresh:
     post:
-      tags: [Auth]
+      tags:
+      - Auth
       summary: Refresh an access token
       security: []
       requestBody:
@@ -62,7 +64,8 @@ paths:
           application/json:
             schema:
               type: object
-              required: [refresh_token]
+              required:
+              - refresh_token
               properties:
                 refresh_token:
                   type: string
@@ -77,7 +80,8 @@ paths:
           $ref: '#/components/responses/Error'
   /v1/auth/logout:
     post:
-      tags: [Auth]
+      tags:
+      - Auth
       summary: Revoke the current device session
       responses:
         '204':
@@ -86,7 +90,8 @@ paths:
           $ref: '#/components/responses/Error'
   /v1/me:
     get:
-      tags: [Privacy]
+      tags:
+      - Privacy
       summary: Return profile, consent, and entitlements
       responses:
         '200':
@@ -99,7 +104,8 @@ paths:
           $ref: '#/components/responses/Error'
   /v1/me/consents:
     patch:
-      tags: [Privacy]
+      tags:
+      - Privacy
       summary: Update consent state
       requestBody:
         required: true
@@ -118,7 +124,8 @@ paths:
           $ref: '#/components/responses/Error'
   /v1/privacy/export:
     post:
-      tags: [Privacy]
+      tags:
+      - Privacy
       summary: Request account data export
       responses:
         '202':
@@ -131,7 +138,8 @@ paths:
           $ref: '#/components/responses/Error'
   /v1/privacy/delete-request:
     post:
-      tags: [Privacy]
+      tags:
+      - Privacy
       summary: Request account deletion
       requestBody:
         required: true
@@ -139,7 +147,8 @@ paths:
           application/json:
             schema:
               type: object
-              required: [confirm]
+              required:
+              - confirm
               properties:
                 confirm:
                   type: boolean
@@ -156,14 +165,18 @@ paths:
           $ref: '#/components/responses/Error'
   /v1/content/packs:
     get:
-      tags: [Content]
+      tags:
+      - Content
       summary: List available content packs
       parameters:
-        - name: release_channel
-          in: query
-          schema:
-            type: string
-            enum: [internal, beta, public]
+      - name: release_channel
+        in: query
+        schema:
+          type: string
+          enum:
+          - internal
+          - beta
+          - public
       responses:
         '200':
           description: Content packs
@@ -171,7 +184,8 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [packs]
+                required:
+                - packs
                 properties:
                   packs:
                     type: array
@@ -181,10 +195,11 @@ paths:
           $ref: '#/components/responses/Error'
   /v1/content/packs/{pack_id}/manifest:
     get:
-      tags: [Content]
+      tags:
+      - Content
       summary: Fetch a reviewed content pack manifest
       parameters:
-        - $ref: '#/components/parameters/PackId'
+      - $ref: '#/components/parameters/PackId'
       responses:
         '200':
           description: Content pack manifest
@@ -196,7 +211,8 @@ paths:
           $ref: '#/components/responses/Error'
   /v1/sync/bootstrap:
     get:
-      tags: [Sync]
+      tags:
+      - Sync
       summary: Bootstrap offline-first Android state
       responses:
         '200':
@@ -209,7 +225,8 @@ paths:
           $ref: '#/components/responses/Error'
   /v1/sync/push:
     post:
-      tags: [Sync]
+      tags:
+      - Sync
       summary: Push idempotent offline client events
       requestBody:
         required: true
@@ -228,13 +245,14 @@ paths:
           $ref: '#/components/responses/Error'
   /v1/sync/pull:
     get:
-      tags: [Sync]
+      tags:
+      - Sync
       summary: Pull server deltas by cursor
       parameters:
-        - name: cursor
-          in: query
-          schema:
-            type: string
+      - name: cursor
+        in: query
+        schema:
+          type: string
       responses:
         '200':
           description: Deltas
@@ -246,9 +264,11 @@ paths:
           $ref: '#/components/responses/Error'
   /v1/tutor/session:
     post:
-      tags: [Tutor]
+      tags:
+      - Tutor
       summary: Run a constrained AI tutor turn
-      description: Backend orchestrates LLM, safety/register validation, drift checks, and provider routing. Android never sends provider keys.
+      description: Backend orchestrates LLM, safety/register validation, drift checks,
+        and provider routing. Android never sends provider keys.
       requestBody:
         required: true
         content:
@@ -266,9 +286,11 @@ paths:
           $ref: '#/components/responses/Error'
   /v1/speech/session:
     post:
-      tags: [Speech]
+      tags:
+      - Speech
       summary: Process a speech session
-      description: Raw learner audio is transient by default; ASR confidence is never sole speaking-score evidence.
+      description: Raw learner audio is transient by default; ASR confidence is never
+        sole speaking-score evidence.
       requestBody:
         required: true
         content:
@@ -286,7 +308,8 @@ paths:
           $ref: '#/components/responses/Error'
   /v1/uploads/signed-url:
     post:
-      tags: [Assets]
+      tags:
+      - Assets
       summary: Request a signed upload URL
       requestBody:
         required: true
@@ -305,7 +328,8 @@ paths:
           $ref: '#/components/responses/Error'
   /v1/downloads/signed-url:
     post:
-      tags: [Assets]
+      tags:
+      - Assets
       summary: Request a signed download URL
       requestBody:
         required: true
@@ -324,7 +348,8 @@ paths:
           $ref: '#/components/responses/Error'
   /v1/portfolio/evidence:
     post:
-      tags: [Portfolio]
+      tags:
+      - Portfolio
       summary: Save portfolio evidence after explicit consent
       requestBody:
         required: true
@@ -342,7 +367,8 @@ paths:
         default:
           $ref: '#/components/responses/Error'
     get:
-      tags: [Portfolio]
+      tags:
+      - Portfolio
       summary: List saved portfolio evidence
       responses:
         '200':
@@ -351,7 +377,8 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [evidence]
+                required:
+                - evidence
                 properties:
                   evidence:
                     type: array
@@ -359,11 +386,62 @@ paths:
                       $ref: '#/components/schemas/PortfolioEvidence'
         default:
           $ref: '#/components/responses/Error'
+  /v1/portfolio/evidence/{evidence_id}:
+    delete:
+      tags:
+      - Portfolio
+      summary: Delete saved portfolio evidence metadata
+      parameters:
+      - name: evidence_id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                client_event_id:
+                  type: string
+      responses:
+        '200':
+          description: Evidence deleted or already absent
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - evidence_id
+                - deleted
+                properties:
+                  evidence_id:
+                    type: string
+                  deleted:
+                    type: boolean
+                  status:
+                    type: string
+                  raw_audio_deleted:
+                    type: boolean
+                    default: false
+                  full_transcript_deleted:
+                    type: boolean
+                    default: false
+                  authorization_effect:
+                    type: string
+                    enum:
+                    - none
+        default:
+          $ref: '#/components/responses/Error'
   /v1/graduation/review-request:
     post:
-      tags: [Graduation]
+      tags:
+      - Graduation
       summary: Request graduation evidence review
-      description: Official CEFR/ACTFL certification claims are blocked unless externally accredited and legal-approved.
+      description: Official CEFR/ACTFL certification claims are blocked unless externally
+        accredited and legal-approved.
       requestBody:
         required: true
         content:
@@ -381,7 +459,8 @@ paths:
           $ref: '#/components/responses/Error'
   /v1/graduation/status:
     get:
-      tags: [Graduation]
+      tags:
+      - Graduation
       summary: Return graduation status
       responses:
         '200':
@@ -394,7 +473,8 @@ paths:
           $ref: '#/components/responses/Error'
   /v1/providers/routes:
     get:
-      tags: [Providers]
+      tags:
+      - Providers
       summary: Return backend route hints without secrets
       responses:
         '200':
@@ -403,7 +483,8 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [routes]
+                required:
+                - routes
                 properties:
                   routes:
                     type: array
@@ -413,7 +494,8 @@ paths:
           $ref: '#/components/responses/Error'
   /v1/analytics/events:
     post:
-      tags: [Analytics]
+      tags:
+      - Analytics
       summary: Ingest analytics/cost/quality events
       requestBody:
         required: true
@@ -421,7 +503,8 @@ paths:
           application/json:
             schema:
               type: object
-              required: [events]
+              required:
+              - events
               properties:
                 events:
                   type: array
@@ -430,13 +513,19 @@ paths:
       responses:
         '202':
           description: Events accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnalyticsEventsResponse'
         default:
           $ref: '#/components/responses/Error'
   /v1/live-voice/session:
     post:
-      tags: [LiveVoice]
+      tags:
+      - LiveVoice
       summary: Create a backend-brokered live voice session
-      description: Backend owns provider credentials, routing, quotas, retention, fallback, and kill switches. Android receives only app-safe session handles.
+      description: Backend owns provider credentials, routing, quotas, retention,
+        fallback, and kill switches. Android receives only app-safe session handles.
       requestBody:
         required: true
         content:
@@ -452,11 +541,54 @@ paths:
                 $ref: '#/components/schemas/LiveVoiceSessionResponse'
         default:
           $ref: '#/components/responses/Error'
+  /v1/missions/map:
+    get:
+      tags:
+      - Missions
+      summary: Fetch Mexican-first roleplay mission map
+      description: Returns original internal roleplay scenario metadata, mission progress, capstone prep, and backend-brokered live voice safety posture.
+      parameters:
+      - name: completed_mission_ids
+        in: query
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Mission map state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleplayMissionMapResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/missions/roleplay-session:
+    post:
+      tags:
+      - Missions
+      summary: Create Roleplay Partner mission session
+      description: Creates a Roleplay Partner practice session using backend-brokered live voice handles. Android sends only app-safe scenario/category/difficulty/context state and never sends provider credentials or direct provider URLs.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleplayMissionSessionRequest'
+      responses:
+        '201':
+          description: Roleplay Partner session candidate
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleplayMissionSessionResponse'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/billing/state:
     get:
-      tags: [Billing]
+      tags:
+      - Billing
       summary: Return backend-owned billing, entitlement, and quota state
-      description: Local no-charge mock surface; no real checkout, subscription mutation, or payment provider call is authorized.
+      description: Local no-charge mock surface; no real checkout, subscription mutation,
+        or payment provider call is authorized.
       responses:
         '200':
           description: Billing and quota state
@@ -466,11 +598,31 @@ paths:
                 $ref: '#/components/schemas/BillingStateResponse'
         default:
           $ref: '#/components/responses/Error'
+  /v1/entitlements:
+    get:
+      tags:
+      - Billing
+      summary: Refresh product entitlements, quota state, and local no-charge paywall state
+      description: ES-0501 runtime contract for Free, Premium, and Premium Plus/Alumni
+        capabilities. Android receives app-safe entitlement/quota/paywall metadata only;
+        no checkout, payment-provider SDK, real charge, provider credential, raw audio,
+        full transcript, or PII payload is authorized.
+      responses:
+        '200':
+          description: Entitlement refresh state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EntitlementsResponse'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/support/tickets:
     post:
-      tags: [Support]
+      tags:
+      - Support
       summary: Accept a minimized support ticket into the backend-owned local queue
-      description: Raw audio, full transcripts, provider payloads, and billing secrets are rejected before storage.
+      description: Raw audio, full transcripts, provider payloads, and billing secrets
+        are rejected before storage.
       requestBody:
         required: true
         content:
@@ -486,11 +638,29 @@ paths:
                 $ref: '#/components/schemas/SupportTicketResponse'
         default:
           $ref: '#/components/responses/Error'
+  /v1/admin/support-feedback:
+    get:
+      tags:
+      - Admin
+      summary: List minimized beta/support feedback receipts for operator review
+      description: Safe local admin export only; excludes raw audio, full transcripts,
+        exact personal statements, private URLs, provider payloads, and launch/beta authorization claims.
+      responses:
+        '200':
+          description: Minimized support feedback receipts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminSupportFeedbackResponse'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/admin/ops/status:
     get:
-      tags: [Admin]
+      tags:
+      - Admin
       summary: Return operator status for live voice, billing, support, and observability
-      description: Status only; does not authorize provider readiness, launch readiness, support macro activation, rollback execution, or hotfix execution.
+      description: Status only; does not authorize provider readiness, launch readiness,
+        support macro activation, rollback execution, or hotfix execution.
       responses:
         '200':
           description: Operator status
@@ -502,7 +672,8 @@ paths:
           $ref: '#/components/responses/Error'
   /v1/admin/rollback/hotfix:
     post:
-      tags: [Admin]
+      tags:
+      - Admin
       summary: Validate rollback/hotfix preflight without executing it
       description: Dry-run-only local contract for rollback and hotfix rehearsals.
       requestBody:
@@ -533,7 +704,7 @@ components:
       required: true
       schema:
         type: string
-        pattern: '^[a-z0-9_\-]+$'
+        pattern: ^[a-z0-9_\-]+$
   responses:
     Error:
       description: Error response
@@ -544,103 +715,597 @@ components:
   schemas:
     LiveVoiceSessionResponse:
       type: object
-      required: [session_id, status, provider_route_id, session_gateway, provider_gateway, provider_configured, auth_entitlement_tier_gate, provider_call_attempted, network_call_attempted, backend_brokered_only, android_direct_provider_allowed, relay_token_is_secret, retention_class, raw_audio_transient_default, full_transcript_analytics_allowed, product_posture, authorization_effect, privacy_retention_analytics_gate, quota_decision, cost_event]
+      required:
+      - session_id
+      - status
+      - provider_route_id
+      - session_gateway
+      - provider_gateway
+      - provider_configured
+      - auth_entitlement_tier_gate
+      - provider_call_attempted
+      - network_call_attempted
+      - backend_brokered_only
+      - android_direct_provider_allowed
+      - relay_token_is_secret
+      - retention_class
+      - raw_audio_transient_default
+      - full_transcript_analytics_allowed
+      - product_posture
+      - authorization_effect
+      - privacy_retention_analytics_gate
+      - quota_decision
+      - cost_event
       properties:
-        session_id: {type: string}
-        status: {type: string}
-        provider_route_id: {type: string}
-        session_gateway: {type: object}
-        provider_gateway: {type: object}
-        provider_configured: {type: boolean}
-        auth_entitlement_tier_gate: {type: object}
-        provider_call_attempted: {type: boolean, enum: [false]}
-        network_call_attempted: {type: boolean, enum: [false]}
-        backend_brokered_only: {type: boolean, enum: [true]}
-        android_direct_provider_allowed: {type: boolean, enum: [false]}
-        relay_token_is_secret: {type: boolean, enum: [false]}
+        session_id:
+          type: string
+        status:
+          type: string
+        provider_route_id:
+          type: string
+        session_gateway:
+          type: object
+        provider_gateway:
+          type: object
+        provider_configured:
+          type: boolean
+        auth_entitlement_tier_gate:
+          type: object
+        provider_call_attempted:
+          type: boolean
+          enum:
+          - false
+        network_call_attempted:
+          type: boolean
+          enum:
+          - false
+        backend_brokered_only:
+          type: boolean
+          enum:
+          - true
+        android_direct_provider_allowed:
+          type: boolean
+          enum:
+          - false
+        relay_token_is_secret:
+          type: boolean
+          enum:
+          - false
         retention_class:
           $ref: '#/components/schemas/RetentionClass'
-        raw_audio_transient_default: {type: boolean, enum: [true]}
-        full_transcript_analytics_allowed: {type: boolean, enum: [false]}
-        product_posture: {type: string, enum: [NOT_READY]}
-        authorization_effect: {type: string, enum: [none]}
-        privacy_retention_analytics_gate: {type: object}
-        quota_decision: {type: object}
-        cost_event: {type: object}
+        raw_audio_transient_default:
+          type: boolean
+          enum:
+          - true
+        full_transcript_analytics_allowed:
+          type: boolean
+          enum:
+          - false
+        product_posture:
+          type: string
+          enum:
+          - NOT_READY
+        authorization_effect:
+          type: string
+          enum:
+          - none
+        privacy_retention_analytics_gate:
+          type: object
+        quota_decision:
+          type: object
+        cost_event:
+          type: object
+    RoleplayMissionMapResponse:
+      type: object
+      required:
+      - map_id
+      - missions
+      - capstone_prep
+      - backend_brokered_live_voice_required
+      - android_direct_provider_allowed
+      - provider_credentials_exposed_to_android
+      - full_transcript_analytics_allowed
+      properties:
+        map_id:
+          type: string
+        title:
+          type: string
+        dialect_region:
+          type: string
+          enum:
+          - es-MX
+        missions:
+          type: array
+          items:
+            type: object
+        capstone_prep:
+          type: object
+        backend_brokered_live_voice_required:
+          type: boolean
+          enum:
+          - true
+        android_direct_provider_allowed:
+          type: boolean
+          enum:
+          - false
+        provider_credentials_exposed_to_android:
+          type: boolean
+          enum:
+          - false
+        full_transcript_analytics_allowed:
+          type: boolean
+          enum:
+          - false
+    RoleplayMissionSessionRequest:
+      type: object
+      required:
+      - client_event_id
+      - mission_id
+      - scenario_template_id
+      - roleplay_category
+      - difficulty
+      - context_id
+      - consent_state
+      - retention_class
+      properties:
+        client_event_id:
+          type: string
+        mission_id:
+          type: string
+        scenario_template_id:
+          type: string
+        roleplay_category:
+          type: string
+        difficulty:
+          type: string
+          enum:
+          - a1_supported
+          - a1_standard
+          - a1_challenge
+        context_id:
+          type: string
+        consent_state:
+          type: object
+        retention_class:
+          $ref: '#/components/schemas/RetentionClass'
+        task_signals:
+          type: object
+    RoleplayMissionSessionResponse:
+      type: object
+      required:
+      - mission_id
+      - scenario_template
+      - roleplay_selection
+      - roleplay_partner_session
+      - task_completion_rubric
+      - post_session_critique
+      - safe_analytics_metadata
+      - backend_brokered_only
+      - android_direct_provider_allowed
+      - provider_credentials_exposed_to_android
+      - full_transcript_analytics_allowed
+      properties:
+        mission_id:
+          type: string
+        scenario_template:
+          type: object
+        roleplay_selection:
+          type: object
+          required:
+          - category
+          - difficulty
+          - context_id
+          - success_criteria
+        roleplay_partner_session:
+          type: object
+          required:
+          - live_voice_required
+          - backend_brokered_only
+          - tutor_role
+          - conversation_goal
+          - register
+          - success_criteria_visible
+          - adaptive_turn_policy
+          - degraded_fallback_is_target_experience
+        task_completion_rubric:
+          type: object
+        post_session_critique:
+          type: object
+        safe_analytics_metadata:
+          type: object
+        backend_brokered_only:
+          type: boolean
+          enum:
+          - true
+        android_direct_provider_allowed:
+          type: boolean
+          enum:
+          - false
+        provider_credentials_exposed_to_android:
+          type: boolean
+          enum:
+          - false
+        full_transcript_analytics_allowed:
+          type: boolean
+          enum:
+          - false
     BillingStateResponse:
       type: object
-      required: [billing_mode, entitlement_status, charges_enabled, checkout_allowed, subscription_change_allowed, quota_state, live_voice_entitlement, backend_owns_quota_enforcement, android_receives_provider_credentials, android_direct_provider_call_allowed, real_payment_or_charge_attempted, product_posture, authorization_effect]
+      required:
+      - billing_mode
+      - entitlement_status
+      - charges_enabled
+      - checkout_allowed
+      - subscription_change_allowed
+      - quota_state
+      - live_voice_entitlement
+      - backend_owns_quota_enforcement
+      - android_receives_provider_credentials
+      - android_direct_provider_call_allowed
+      - real_payment_or_charge_attempted
+      - product_posture
+      - authorization_effect
       properties:
-        billing_mode: {type: string, enum: [local_no_charge_mock]}
-        entitlement_status: {type: string}
-        billing_provider: {type: [string, 'null']}
-        charges_enabled: {type: boolean, enum: [false]}
-        checkout_allowed: {type: boolean, enum: [false]}
-        subscription_change_allowed: {type: boolean, enum: [false]}
-        quota_state: {type: object}
-        live_voice_entitlement: {type: object}
-        backend_owns_quota_enforcement: {type: boolean, enum: [true]}
-        android_receives_provider_credentials: {type: boolean, enum: [false]}
-        android_direct_provider_call_allowed: {type: boolean, enum: [false]}
-        real_payment_or_charge_attempted: {type: boolean, enum: [false]}
-        product_posture: {type: string, enum: [NOT_READY]}
-        authorization_effect: {type: string, enum: [none]}
+        billing_mode:
+          type: string
+          enum:
+          - local_no_charge_mock
+        entitlement_status:
+          type: string
+        billing_provider:
+          type:
+          - string
+          - 'null'
+        charges_enabled:
+          type: boolean
+          enum:
+          - false
+        checkout_allowed:
+          type: boolean
+          enum:
+          - false
+        subscription_change_allowed:
+          type: boolean
+          enum:
+          - false
+        quota_state:
+          type: object
+        live_voice_entitlement:
+          type: object
+        backend_owns_quota_enforcement:
+          type: boolean
+          enum:
+          - true
+        android_receives_provider_credentials:
+          type: boolean
+          enum:
+          - false
+        android_direct_provider_call_allowed:
+          type: boolean
+          enum:
+          - false
+        real_payment_or_charge_attempted:
+          type: boolean
+          enum:
+          - false
+        product_posture:
+          type: string
+          enum:
+          - NOT_READY
+        authorization_effect:
+          type: string
+          enum:
+          - none
+    EntitlementsResponse:
+      type: object
+      required:
+      - contract_version
+      - user_id
+      - refreshed_at
+      - refresh_status
+      - capability_tiers
+      - current_entitlement
+      - quota_state
+      - paywall_state
+      - analytics_contract
+      - product_posture
+      - authorization_effect
+      properties:
+        contract_version:
+          type: string
+          enum:
+          - ES_0501_LOCAL_ENTITLEMENTS_V1
+        user_id:
+          type: string
+        refreshed_at:
+          type: string
+        refresh_status:
+          type: string
+        capability_tiers:
+          type: array
+          items:
+            type: object
+        current_entitlement:
+          type: object
+        quota_state:
+          type: object
+        paywall_state:
+          type: object
+        analytics_contract:
+          type: object
+        product_posture:
+          type: string
+          enum:
+          - NOT_READY
+        authorization_effect:
+          type: string
+          enum:
+          - none
     SupportTicketResponse:
       type: object
-      required: [ticket_id, status, category, retention_class, support_ticket_delivery_allowed, support_macro_activation_allowed, admin_handoff_required, raw_audio_retained, full_transcript_retained, provider_payload_retained, billing_secret_retained, product_posture, authorization_effect]
+      required:
+      - ticket_id
+      - status
+      - category
+      - retention_class
+      - support_ticket_delivery_allowed
+      - external_delivery_allowed
+      - support_macro_activation_allowed
+      - admin_handoff_required
+      - raw_audio_retained
+      - full_transcript_retained
+      - provider_payload_retained
+      - billing_secret_retained
+      - product_posture
+      - authorization_effect
       properties:
-        ticket_id: {type: string}
-        status: {type: string, enum: [accepted_local_queue]}
-        category: {type: string}
+        ticket_id:
+          type: string
+        status:
+          type: string
+          enum:
+          - accepted_local_queue
+        category:
+          type: string
         retention_class:
           $ref: '#/components/schemas/RetentionClass'
-        support_ticket_delivery_allowed: {type: boolean, enum: [false]}
-        support_macro_activation_allowed: {type: boolean, enum: [false]}
-        admin_handoff_required: {type: boolean, enum: [true]}
-        raw_audio_retained: {type: boolean, enum: [false]}
-        full_transcript_retained: {type: boolean, enum: [false]}
-        provider_payload_retained: {type: boolean, enum: [false]}
-        billing_secret_retained: {type: boolean, enum: [false]}
-        product_posture: {type: string, enum: [NOT_READY]}
-        authorization_effect: {type: string, enum: [none]}
+        support_ticket_delivery_allowed:
+          type: boolean
+          enum:
+          - false
+        external_delivery_allowed:
+          type: boolean
+          enum:
+          - false
+        support_macro_activation_allowed:
+          type: boolean
+          enum:
+          - false
+        admin_handoff_required:
+          type: boolean
+          enum:
+          - true
+        raw_audio_retained:
+          type: boolean
+          enum:
+          - false
+        full_transcript_retained:
+          type: boolean
+          enum:
+          - false
+        provider_payload_retained:
+          type: boolean
+          enum:
+          - false
+        billing_secret_retained:
+          type: boolean
+          enum:
+          - false
+        product_posture:
+          type: string
+          enum:
+          - NOT_READY
+        authorization_effect:
+          type: string
+          enum:
+          - none
+    AdminSupportFeedbackResponse:
+      type: object
+      required:
+      - backend_owned_only
+      - feedback_count
+      - feedback
+      - raw_message_exported
+      - raw_audio_exported
+      - full_transcript_exported
+      - private_url_exported
+      - provider_payload_exported
+      - beta_claim_authorized
+      - launch_authorized
+      properties:
+        backend_owned_only:
+          type: boolean
+          enum:
+          - true
+        feedback_count:
+          type: integer
+          minimum: 0
+        feedback:
+          type: array
+          items:
+            $ref: '#/components/schemas/SupportTicketResponse'
+        raw_message_exported:
+          type: boolean
+          enum:
+          - false
+        raw_audio_exported:
+          type: boolean
+          enum:
+          - false
+        full_transcript_exported:
+          type: boolean
+          enum:
+          - false
+        private_url_exported:
+          type: boolean
+          enum:
+          - false
+        provider_payload_exported:
+          type: boolean
+          enum:
+          - false
+        beta_claim_authorized:
+          type: boolean
+          enum:
+          - false
+        launch_authorized:
+          type: boolean
+          enum:
+          - false
     AdminOpsStatusResponse:
       type: object
-      required: [status, live_voice, billing, observability, support, dashboard_green_claim_allowed, provider_ready_claim_allowed, launch_ready_claim_allowed, product_posture, authorization_effect]
+      required:
+      - status
+      - live_voice
+      - billing
+      - quota
+      - cost
+      - provider_outage
+      - bad_ai_output
+      - support_ticket
+      - rollback_preflight
+      - kill_switch_degraded_mode
+      - observability
+      - support
+      - dashboard_green_claim_allowed
+      - provider_ready_claim_allowed
+      - launch_ready_claim_allowed
+      - product_posture
+      - authorization_effect
       properties:
-        status: {type: string}
-        live_voice: {type: object}
-        billing: {type: object}
-        observability: {type: object}
-        support: {type: object}
-        dashboard_green_claim_allowed: {type: boolean, enum: [false]}
-        provider_ready_claim_allowed: {type: boolean, enum: [false]}
-        launch_ready_claim_allowed: {type: boolean, enum: [false]}
-        product_posture: {type: string, enum: [NOT_READY]}
-        authorization_effect: {type: string, enum: [none]}
+        status:
+          type: string
+        live_voice:
+          type: object
+        billing:
+          type: object
+        quota:
+          type: object
+        cost:
+          type: object
+        provider_outage:
+          type: object
+        bad_ai_output:
+          type: object
+        support_ticket:
+          type: object
+        rollback_preflight:
+          type: object
+        kill_switch_degraded_mode:
+          type: object
+        observability:
+          type: object
+        support:
+          type: object
+        dashboard_green_claim_allowed:
+          type: boolean
+          enum:
+          - false
+        provider_ready_claim_allowed:
+          type: boolean
+          enum:
+          - false
+        launch_ready_claim_allowed:
+          type: boolean
+          enum:
+          - false
+        product_posture:
+          type: string
+          enum:
+          - NOT_READY
+        authorization_effect:
+          type: string
+          enum:
+          - none
     RollbackHotfixPreflightResponse:
       type: object
-      required: [preflight_id, action, dry_run, status, rollback_execution_allowed, hotfix_execution_allowed, live_voice_route_activation_allowed, provider_call_attempted, network_call_attempted, billing_change_attempted, support_macro_activation_allowed, product_posture, authorization_effect]
+      required:
+      - preflight_id
+      - action
+      - dry_run
+      - status
+      - rollback_execution_allowed
+      - hotfix_execution_allowed
+      - live_voice_route_activation_allowed
+      - provider_call_attempted
+      - network_call_attempted
+      - billing_change_attempted
+      - support_macro_activation_allowed
+      - product_posture
+      - authorization_effect
       properties:
-        preflight_id: {type: string}
-        action: {type: string}
-        dry_run: {type: boolean, enum: [true]}
-        status: {type: string, enum: [validated_no_execution]}
-        rollback_execution_allowed: {type: boolean, enum: [false]}
-        hotfix_execution_allowed: {type: boolean, enum: [false]}
-        live_voice_route_activation_allowed: {type: boolean, enum: [false]}
-        provider_call_attempted: {type: boolean, enum: [false]}
-        network_call_attempted: {type: boolean, enum: [false]}
-        billing_change_attempted: {type: boolean, enum: [false]}
-        support_macro_activation_allowed: {type: boolean, enum: [false]}
-        product_posture: {type: string, enum: [NOT_READY]}
-        authorization_effect: {type: string, enum: [none]}
+        preflight_id:
+          type: string
+        action:
+          type: string
+        dry_run:
+          type: boolean
+          enum:
+          - true
+        status:
+          type: string
+          enum:
+          - validated_no_execution
+        rollback_execution_allowed:
+          type: boolean
+          enum:
+          - false
+        hotfix_execution_allowed:
+          type: boolean
+          enum:
+          - false
+        live_voice_route_activation_allowed:
+          type: boolean
+          enum:
+          - false
+        provider_call_attempted:
+          type: boolean
+          enum:
+          - false
+        network_call_attempted:
+          type: boolean
+          enum:
+          - false
+        billing_change_attempted:
+          type: boolean
+          enum:
+          - false
+        support_macro_activation_allowed:
+          type: boolean
+          enum:
+          - false
+        product_posture:
+          type: string
+          enum:
+          - NOT_READY
+        authorization_effect:
+          type: string
+          enum:
+          - none
     ApiError:
       type: object
-      required: [code, message, retryable, request_id]
+      required:
+      - code
+      - message
+      - retryable
+      - request_id
       properties:
         code:
           type: string
-          examples: [CONSENT_REQUIRED_CLOUD_SPEECH, SOURCE_LICENSE_BLOCKED, ASR_NOT_SOLE_EVIDENCE]
+          examples:
+          - CONSENT_REQUIRED_CLOUD_SPEECH
+          - SOURCE_LICENSE_BLOCKED
+          - ASR_NOT_SOLE_EVIDENCE
         message:
           type: string
         user_message:
@@ -655,123 +1320,256 @@ components:
           type: array
           items:
             type: object
-            required: [field, message]
+            required:
+            - field
+            - message
             properties:
-              field: {type: string}
-              message: {type: string}
+              field:
+                type: string
+              message:
+                type: string
     ConsentState:
       type: object
-      description: Cloud speech, portfolio, human review, and model training are explicit scoped consents.
-      required: [privacy_policy_version, terms_version, microphone_acknowledged, cloud_speech_processing, portfolio_save, human_review, model_training_opt_in]
+      description: Cloud speech, portfolio, human review, and model training are explicit
+        scoped consents.
+      required:
+      - privacy_policy_version
+      - terms_version
+      - microphone_acknowledged
+      - cloud_speech_processing
+      - portfolio_save
+      - human_review
+      - model_training_opt_in
       properties:
-        privacy_policy_version: {type: string}
-        terms_version: {type: string}
-        microphone_acknowledged: {type: boolean}
-        cloud_speech_processing: {type: boolean}
-        portfolio_save: {type: boolean}
-        human_review: {type: boolean}
+        privacy_policy_version:
+          type: string
+        terms_version:
+          type: string
+        microphone_acknowledged:
+          type: boolean
+        cloud_speech_processing:
+          type: boolean
+        portfolio_save:
+          type: boolean
+        human_review:
+          type: boolean
         model_training_opt_in:
           type: boolean
           description: Model training requires explicit opt-in.
-        updated_at: {type: string, format: date-time}
+        updated_at:
+          type: string
+          format: date-time
     RetentionClass:
       type: string
       description: Raw learner audio is transient by default.
-      enum: [R0_TRANSIENT_PROCESSING, R1_SHORT_OPERATIONAL_DIAGNOSTICS, R2_LEARNING_PROGRESS, R3_SAVED_PORTFOLIO_EVIDENCE, R4_SUPPORT_HUMAN_REVIEW, R5_BILLING_LEGAL_SECURITY]
+      enum:
+      - R0_TRANSIENT_PROCESSING
+      - R1_SHORT_OPERATIONAL_DIAGNOSTICS
+      - R2_LEARNING_PROGRESS
+      - R3_SAVED_PORTFOLIO_EVIDENCE
+      - R4_SUPPORT_HUMAN_REVIEW
+      - R5_BILLING_LEGAL_SECURITY
     UserState:
       type: object
-      required: [user_id, display_name, consents, entitlements]
+      required:
+      - user_id
+      - display_name
+      - consents
+      - entitlements
       properties:
-        user_id: {type: string}
-        display_name: {type: string}
-        consents: {$ref: '#/components/schemas/ConsentState'}
+        user_id:
+          type: string
+        display_name:
+          type: string
+        consents:
+          $ref: '#/components/schemas/ConsentState'
         entitlements:
           type: array
-          items: {type: string}
+          items:
+            type: string
     AuthSessionRequest:
       type: object
-      required: [login_method, device]
+      required:
+      - login_method
+      - device
       properties:
-        login_method: {type: string, enum: [email_magic_link, oauth, dev_token]}
-        login_token: {type: string}
-        device: {$ref: '#/components/schemas/DeviceInfo'}
+        login_method:
+          type: string
+          enum:
+          - email_magic_link
+          - oauth
+          - dev_token
+        login_token:
+          type: string
+        device:
+          $ref: '#/components/schemas/DeviceInfo'
     AuthSessionResponse:
       type: object
-      required: [access_token, refresh_token, expires_at, user, server_time, device_session_id]
+      required:
+      - access_token
+      - refresh_token
+      - expires_at
+      - user
+      - server_time
+      - device_session_id
       properties:
-        access_token: {type: string}
-        refresh_token: {type: string}
-        expires_at: {type: string, format: date-time}
-        user: {$ref: '#/components/schemas/UserState'}
-        server_time: {type: string, format: date-time}
-        device_session_id: {type: string}
+        access_token:
+          type: string
+        refresh_token:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        user:
+          $ref: '#/components/schemas/UserState'
+        server_time:
+          type: string
+          format: date-time
+        device_session_id:
+          type: string
     ConsentUpdateRequest:
       type: object
-      required: [consents, client_event_id]
+      required:
+      - consents
+      - client_event_id
       properties:
-        client_event_id: {type: string}
-        consents: {$ref: '#/components/schemas/ConsentState'}
+        client_event_id:
+          type: string
+        consents:
+          $ref: '#/components/schemas/ConsentState'
     DeviceInfo:
       type: object
-      required: [device_id, platform, app_version, os_version]
+      required:
+      - device_id
+      - platform
+      - app_version
+      - os_version
       properties:
-        device_id: {type: string}
-        platform: {type: string, enum: [android]}
-        app_version: {type: string}
-        os_version: {type: string}
-        device_model: {type: string}
+        device_id:
+          type: string
+        platform:
+          type: string
+          enum:
+          - android
+        app_version:
+          type: string
+        os_version:
+          type: string
+        device_model:
+          type: string
     PrivacyRequestStatus:
       type: object
-      required: [request_id, status, requested_at]
+      required:
+      - request_id
+      - status
+      - requested_at
       properties:
-        request_id: {type: string}
-        status: {type: string, enum: [pending, processing, completed, rejected]}
-        requested_at: {type: string, format: date-time}
+        request_id:
+          type: string
+        status:
+          type: string
+          enum:
+          - pending
+          - processing
+          - completed
+          - rejected
+        requested_at:
+          type: string
+          format: date-time
     ContentPackSummary:
       type: object
-      required: [content_pack_id, version, dialect_region, review_state, source_license_status, min_app_version, checksum]
+      required:
+      - content_pack_id
+      - version
+      - dialect_region
+      - review_state
+      - source_license_status
+      - min_app_version
+      - checksum
       properties:
-        content_pack_id: {type: string}
-        version: {type: string}
-        dialect_region: {type: string, example: es-MX}
-        review_state: {type: string, enum: [draft, internal_approved, beta_approved, public_approved, blocked]}
+        content_pack_id:
+          type: string
+        version:
+          type: string
+        dialect_region:
+          type: string
+          example: es-MX
+        review_state:
+          type: string
+          enum:
+          - draft
+          - internal_approved
+          - beta_approved
+          - public_approved
+          - blocked
         source_license_status:
           type: string
-          enum: [owned_original, licensed, open_license_reviewed, inspiration_only_not_shippable, pending, questionable, blocked]
-        min_app_version: {type: string}
-        checksum: {type: string}
+          enum:
+          - owned_original
+          - licensed
+          - open_license_reviewed
+          - inspiration_only_not_shippable
+          - pending
+          - questionable
+          - blocked
+        min_app_version:
+          type: string
+        checksum:
+          type: string
     ContentPackManifest:
       allOf:
-        - $ref: '#/components/schemas/ContentPackSummary'
-        - type: object
-          required: [assets, lesson_shell_ids]
-          properties:
-            assets:
-              type: array
-              items:
-                type: object
-                required: [asset_id, kind, checksum]
-                properties:
-                  asset_id: {type: string}
-                  kind: {type: string}
-                  checksum: {type: string}
-            lesson_shell_ids:
-              type: array
-              items: {type: string}
+      - $ref: '#/components/schemas/ContentPackSummary'
+      - type: object
+        required:
+        - assets
+        - lesson_shell_ids
+        properties:
+          assets:
+            type: array
+            items:
+              type: object
+              required:
+              - asset_id
+              - kind
+              - checksum
+              properties:
+                asset_id:
+                  type: string
+                kind:
+                  type: string
+                checksum:
+                  type: string
+          lesson_shell_ids:
+            type: array
+            items:
+              type: string
     SyncBootstrapResponse:
       type: object
-      required: [server_time, user, active_packs, progress_snapshot, sync_cursor]
+      required:
+      - server_time
+      - user
+      - active_packs
+      - progress_snapshot
+      - sync_cursor
       properties:
-        server_time: {type: string, format: date-time}
-        user: {$ref: '#/components/schemas/UserState'}
+        server_time:
+          type: string
+          format: date-time
+        user:
+          $ref: '#/components/schemas/UserState'
         active_packs:
           type: array
-          items: {$ref: '#/components/schemas/ContentPackSummary'}
-        progress_snapshot: {type: object, additionalProperties: true}
-        sync_cursor: {type: string}
+          items:
+            $ref: '#/components/schemas/ContentPackSummary'
+        progress_snapshot:
+          type: object
+          additionalProperties: true
+        sync_cursor:
+          type: string
     SyncPushRequest:
       type: object
-      required: [events]
+      required:
+      - events
       properties:
         events:
           type: array
@@ -779,174 +1577,601 @@ components:
             $ref: '#/components/schemas/SyncEvent'
     SyncEvent:
       type: object
-      required: [client_event_id, occurred_at, schema_version, event_type, payload]
+      required:
+      - client_event_id
+      - occurred_at
+      - schema_version
+      - event_type
+      - payload
       properties:
-        client_event_id: {type: string}
-        occurred_at: {type: string, format: date-time}
-        schema_version: {type: string}
-        event_type: {type: string}
-        retention_class: {$ref: '#/components/schemas/RetentionClass'}
-        consent_state: {$ref: '#/components/schemas/ConsentState'}
-        payload: {type: object, additionalProperties: true}
+        client_event_id:
+          type: string
+        occurred_at:
+          type: string
+          format: date-time
+        schema_version:
+          type: string
+        event_type:
+          type: string
+        retention_class:
+          $ref: '#/components/schemas/RetentionClass'
+        consent_state:
+          $ref: '#/components/schemas/ConsentState'
+        payload:
+          type: object
+          additionalProperties: true
     SyncPushResponse:
       type: object
-      required: [accepted_event_ids, rejected_events, next_cursor]
+      required:
+      - accepted_event_ids
+      - rejected_events
+      - next_cursor
       properties:
         accepted_event_ids:
           type: array
-          items: {type: string}
+          items:
+            type: string
         rejected_events:
           type: array
-          items: {$ref: '#/components/schemas/ApiError'}
-        next_cursor: {type: string}
+          items:
+            $ref: '#/components/schemas/ApiError'
+        next_cursor:
+          type: string
     SyncPullResponse:
       type: object
-      required: [deltas, next_cursor]
+      required:
+      - deltas
+      - next_cursor
       properties:
         deltas:
           type: array
-          items: {type: object, additionalProperties: true}
-        next_cursor: {type: string}
+          items:
+            type: object
+            additionalProperties: true
+        next_cursor:
+          type: string
     ProviderRoute:
       type: object
-      description: Backend route hint without secrets; provider keys are server-side only.
-      required: [provider_route_id, capability, language_code, dialect_region, quality_status, privacy_mode]
+      description: Backend route hint without secrets; provider keys are server-side
+        only.
+      required:
+      - provider_route_id
+      - capability
+      - language_code
+      - dialect_region
+      - quality_status
+      - privacy_mode
       properties:
-        provider_route_id: {type: string}
-        capability: {type: string, enum: [stt_streaming, stt_final, tts, llm_tutor, pronunciation_scoring, safety_validation]}
-        language_code: {type: string, example: es}
-        dialect_region: {type: string, example: es-MX}
-        privacy_mode: {type: string, enum: [standard, no_training, zero_retention_if_available, blocked]}
+        provider_route_id:
+          type: string
+        capability:
+          type: string
+          enum:
+          - stt_streaming
+          - stt_final
+          - tts
+          - llm_tutor
+          - pronunciation_scoring
+          - safety_validation
+        language_code:
+          type: string
+          example: es
+        dialect_region:
+          type: string
+          example: es-MX
+        privacy_mode:
+          type: string
+          enum:
+          - standard
+          - no_training
+          - zero_retention_if_available
+          - blocked
         retention_class_allowed:
           type: array
-          items: {$ref: '#/components/schemas/RetentionClass'}
-        quality_status: {type: string, enum: [candidate, validated, limited, blocked]}
-        fallback_route_id: {type: string}
+          items:
+            $ref: '#/components/schemas/RetentionClass'
+        quality_status:
+          type: string
+          enum:
+          - candidate
+          - validated
+          - limited
+          - blocked
+        fallback_route_id:
+          type: string
     TutorSessionRequest:
       type: object
-      required: [client_event_id, tutor_mode_id, lesson_shell_id, learner_input, consent_state, source_content_pack_id]
+      required:
+      - client_event_id
+      - tutor_mode_id
+      - lesson_shell_id
+      - learner_input
+      - consent_state
+      - source_content_pack_id
       properties:
-        client_event_id: {type: string}
-        tutor_mode_id: {type: string}
-        lesson_shell_id: {type: string}
-        scenario_card_id: {type: string}
-        learner_input: {type: string}
-        consent_state: {$ref: '#/components/schemas/ConsentState'}
-        source_content_pack_id: {type: string}
-        retention_class: {$ref: '#/components/schemas/RetentionClass'}
-    TutorSessionResponse:
-      type: object
-      required: [session_id, tutor_mode_id, text, safety_validation, drift_check, provider_route_id]
-      properties:
-        session_id: {type: string}
-        tutor_mode_id: {type: string}
-        text: {type: string}
-        safety_validation: {type: object, additionalProperties: true}
-        drift_check: {type: object, additionalProperties: true}
-        provider_route_id: {type: string}
-    SpeechSessionRequest:
-      type: object
-      required: [client_event_id, uploaded_audio_object_id, lesson_shell_id, consent_state, retention_class, source_content_pack_id]
-      properties:
-        client_event_id: {type: string}
-        uploaded_audio_object_id: {type: string}
-        lesson_shell_id: {type: string}
-        scenario_card_id: {type: string}
-        consent_state: {$ref: '#/components/schemas/ConsentState'}
+        client_event_id:
+          type: string
+        tutor_mode_id:
+          type: string
+        lesson_shell_id:
+          type: string
+        scenario_card_id:
+          type: string
+        learner_input:
+          type: string
+        consent_state:
+          $ref: '#/components/schemas/ConsentState'
+        source_content_pack_id:
+          type: string
         retention_class:
           $ref: '#/components/schemas/RetentionClass'
-        source_content_pack_id: {type: string}
-        portfolio_saved: {type: boolean, default: false}
-        human_review_requested: {type: boolean, default: false}
+    TutorSessionResponse:
+      type: object
+      required:
+      - session_id
+      - tutor_mode_id
+      - text
+      - safety_validation
+      - drift_check
+      - provider_route_id
+      properties:
+        session_id:
+          type: string
+        tutor_mode_id:
+          type: string
+        text:
+          type: string
+        safety_validation:
+          type: object
+          additionalProperties: true
+        drift_check:
+          type: object
+          additionalProperties: true
+        provider_route_id:
+          type: string
+    SpeechSessionRequest:
+      type: object
+      required:
+      - client_event_id
+      - uploaded_audio_object_id
+      - lesson_shell_id
+      - consent_state
+      - retention_class
+      - source_content_pack_id
+      properties:
+        client_event_id:
+          type: string
+        uploaded_audio_object_id:
+          type: string
+        lesson_shell_id:
+          type: string
+        scenario_card_id:
+          type: string
+        consent_state:
+          $ref: '#/components/schemas/ConsentState'
+        retention_class:
+          $ref: '#/components/schemas/RetentionClass'
+        source_content_pack_id:
+          type: string
+        portfolio_saved:
+          type: boolean
+          default: false
+        human_review_requested:
+          type: boolean
+          default: false
+        audio_metadata:
+          type: object
+          additionalProperties: false
+          properties:
+            mime_type:
+              type: string
+              enum:
+              - audio/webm
+              - audio/wav
+              - audio/mpeg
+            duration_ms:
+              type: integer
+              minimum: 1
+              maximum: 120000
+            sample_rate_hz:
+              type: integer
+              minimum: 8000
+              maximum: 48000
+            channel_count:
+              type: integer
+              enum:
+              - 1
+              - 2
     SpeechSessionResponse:
       type: object
-      required: [session_id, transcript, asr_confidence, feedback, retry_recommended, provider_route_id, retention_class]
+      required:
+      - session_id
+      - transcript
+      - confidence
+      - asr_confidence
+      - feedback
+      - low_confidence_retry_recommended
+      - retry_recommended
+      - provider_route_id
+      - provider_metadata
+      - cost_metadata
+      - backend_brokered_only
+      - android_direct_provider_allowed
+      - retention_class
       properties:
-        session_id: {type: string}
-        transcript: {type: string}
-        asr_confidence: {type: number, minimum: 0, maximum: 1}
-        feedback: {type: object, additionalProperties: true}
-        retry_recommended: {type: boolean}
+        session_id:
+          type: string
+        transcript:
+          type: string
+        confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+        asr_confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+        timing:
+          type: object
+          additionalProperties: false
+          properties:
+            audio_duration_ms:
+              type: integer
+              minimum: 1
+            sample_rate_hz:
+              type:
+              - integer
+              - 'null'
+            channel_count:
+              type:
+              - integer
+              - 'null'
+        feedback:
+          type: object
+          additionalProperties: true
+        low_confidence_retry_recommended:
+          type: boolean
+        retry_recommended:
+          type: boolean
         evidence_policy_note:
           type: string
           default: ASR confidence is never sole speaking-score evidence.
-        provider_route_id: {type: string}
-        retention_class: {$ref: '#/components/schemas/RetentionClass'}
-        deletion_eligible_at: {type: string, format: date-time}
+        provider_route_id:
+          type: string
+        provider_metadata:
+          type: object
+          additionalProperties: true
+          required:
+          - provider_mode
+          - provider_configured
+          - provider_call_attempted
+          - network_call_attempted
+          - android_direct_provider_allowed
+          properties:
+            provider_mode:
+              type: string
+            provider_configured:
+              type: boolean
+            provider_call_attempted:
+              type: boolean
+            network_call_attempted:
+              type: boolean
+            android_direct_provider_allowed:
+              type: boolean
+        cost_metadata:
+          type: object
+          additionalProperties: true
+          properties:
+            estimated_cost_usd:
+              type: number
+            authorized_for_spend:
+              type: boolean
+            billing_provider:
+              type:
+              - string
+              - 'null'
+        backend_brokered_only:
+          type: boolean
+        android_direct_provider_allowed:
+          type: boolean
+        raw_audio_retained:
+          type: boolean
+        full_transcript_retained:
+          type: boolean
+        product_posture:
+          type: string
+        authorization_effect:
+          type: string
+        retention_class:
+          $ref: '#/components/schemas/RetentionClass'
+        deletion_eligible_at:
+          type: string
+          format: date-time
     SignedUploadRequest:
       type: object
-      required: [client_event_id, object_type, retention_class, consent_state, mime_type]
+      required:
+      - client_event_id
+      - object_type
+      - retention_class
+      - consent_state
+      - mime_type
       properties:
-        client_event_id: {type: string}
-        object_type: {type: string, enum: [speech_audio, portfolio_audio, support_attachment, content_authoring_asset]}
-        retention_class: {$ref: '#/components/schemas/RetentionClass'}
-        consent_state: {$ref: '#/components/schemas/ConsentState'}
-        mime_type: {type: string}
-        size_bytes: {type: integer, minimum: 0}
-        checksum_sha256: {type: string}
-        lesson_shell_id: {type: string}
-        scenario_card_id: {type: string}
-        source_content_pack_id: {type: string}
+        client_event_id:
+          type: string
+        object_type:
+          type: string
+          enum:
+          - speech_audio
+          - portfolio_audio
+          - support_attachment
+          - content_authoring_asset
+        retention_class:
+          $ref: '#/components/schemas/RetentionClass'
+        consent_state:
+          $ref: '#/components/schemas/ConsentState'
+        mime_type:
+          type: string
+        size_bytes:
+          type: integer
+          minimum: 0
+        checksum_sha256:
+          type: string
+        lesson_shell_id:
+          type: string
+        scenario_card_id:
+          type: string
+        source_content_pack_id:
+          type: string
     SignedDownloadRequest:
       type: object
-      required: [object_type, object_id]
+      required:
+      - object_type
+      - object_id
       properties:
-        object_type: {type: string, enum: [content_asset, portfolio_audio, export_archive]}
-        object_id: {type: string}
+        object_type:
+          type: string
+          enum:
+          - content_asset
+          - portfolio_audio
+          - export_archive
+        object_id:
+          type: string
     SignedUrlResponse:
       type: object
-      required: [url, expires_at, object_id]
+      required:
+      - url
+      - expires_at
+      - object_id
       properties:
-        url: {type: string, format: uri}
-        expires_at: {type: string, format: date-time}
-        object_id: {type: string}
-        required_headers: {type: object, additionalProperties: {type: string}}
+        url:
+          type: string
+          format: uri
+        expires_at:
+          type: string
+          format: date-time
+        object_id:
+          type: string
+        required_headers:
+          type: object
+          additionalProperties:
+            type: string
     PortfolioEvidenceRequest:
       type: object
-      required: [client_event_id, evidence_type, source_session_id, consent_state, retention_class]
+      required:
+      - client_event_id
+      - evidence_type
+      - source_session_id
+      - consent_state
+      - retention_class
       properties:
-        client_event_id: {type: string}
-        evidence_type: {type: string, enum: [speech_clip, transcript, rubric_result, reflection, capstone_record]}
-        source_session_id: {type: string}
-        consent_state: {$ref: '#/components/schemas/ConsentState'}
-        retention_class: {$ref: '#/components/schemas/RetentionClass'}
-        share_enabled: {type: boolean, default: false}
+        client_event_id:
+          type: string
+        evidence_type:
+          type: string
+          enum:
+          - speech_clip
+          - baseline_recording
+          - milestone_recording
+          - roleplay_artifact
+          - transcript
+          - rubric_result
+          - reflection
+          - capstone_record
+        source_session_id:
+          type: string
+        consent_state:
+          $ref: '#/components/schemas/ConsentState'
+        retention_class:
+          $ref: '#/components/schemas/RetentionClass'
+        share_enabled:
+          type: boolean
+          default: false
+        mode:
+          type: string
+          enum:
+          - baseline
+          - milestone
+          - roleplay
+          - capstone
+        rubric_summary:
+          type: object
+          additionalProperties: true
+        share_options:
+          type: object
+          additionalProperties: true
+        artifact_status:
+          type: string
+          enum:
+          - safe_metadata_only
     PortfolioEvidence:
       type: object
-      required: [evidence_id, evidence_type, created_at, exportable, deletion_eligible_at]
+      required:
+      - evidence_id
+      - evidence_type
+      - created_at
+      - date
+      - mode
+      - rubric_summary
+      - privacy_status
+      - artifact_status
+      - safe_artifact_status
+      - exportable
+      - deletion_eligible_at
       properties:
-        evidence_id: {type: string}
-        evidence_type: {type: string}
-        created_at: {type: string, format: date-time}
-        exportable: {type: boolean}
-        deletion_eligible_at: {type: string, format: date-time}
+        evidence_id:
+          type: string
+        evidence_type:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        date:
+          type: string
+        mode:
+          type: string
+        rubric_summary:
+          type: object
+          additionalProperties: true
+        privacy_status:
+          type: string
+          enum:
+          - private_by_default
+        artifact_status:
+          type: string
+          enum:
+          - safe_metadata_only
+        safe_artifact_status:
+          type: string
+          enum:
+          - safe_metadata_only
+        retention_class:
+          $ref: '#/components/schemas/RetentionClass'
+        requires_explicit_portfolio_consent:
+          type: boolean
+          default: true
+        raw_audio_included:
+          type: boolean
+          default: false
+        full_transcript_included:
+          type: boolean
+          default: false
+        share_card:
+          type: object
+          additionalProperties: true
+        delete_control:
+          type: object
+          additionalProperties: true
+        exportable:
+          type: boolean
+        deletion_eligible_at:
+          type: string
+          format: date-time
     GraduationReviewRequest:
       type: object
-      required: [client_event_id, target_level, evidence_ids, requested_claim_language, consent_state]
+      required:
+      - client_event_id
+      - target_level
+      - evidence_ids
+      - requested_claim_language
+      - consent_state
       properties:
-        client_event_id: {type: string}
-        target_level: {type: string, enum: [A1, A2, B1, B2_CORE_GRADUATION, C1_MASTERY, C2_MASTERY]}
+        client_event_id:
+          type: string
+        target_level:
+          type: string
+          enum:
+          - A1
+          - A2
+          - B1
+          - B2_CORE_GRADUATION
+          - C1_MASTERY
+          - C2_MASTERY
         evidence_ids:
           type: array
-          items: {type: string}
+          items:
+            type: string
         requested_claim_language:
           type: string
-          description: Must not claim official CEFR/ACTFL certification unless externally accredited and legal-approved.
-        consent_state: {$ref: '#/components/schemas/ConsentState'}
+          description: Must not claim official CEFR/ACTFL certification unless externally
+            accredited and legal-approved.
+        consent_state:
+          $ref: '#/components/schemas/ConsentState'
     GraduationStatus:
       type: object
-      required: [status, claim_policy, evidence_summary]
+      required:
+      - status
+      - claim_policy
+      - evidence_summary
       properties:
-        status: {type: string, enum: [not_started, collecting_evidence, review_requested, in_review, passed_internal, needs_more_evidence, blocked]}
+        status:
+          type: string
+          enum:
+          - not_started
+          - collecting_evidence
+          - review_requested
+          - in_review
+          - passed_internal
+          - needs_more_evidence
+          - blocked
         claim_policy:
           type: string
-          default: Internal CEFR-aligned/ACTFL-informed evidence; official CEFR/ACTFL certification claims are blocked unless externally accredited and legal-approved.
-        evidence_summary: {type: object, additionalProperties: true}
+          default: Internal CEFR-aligned/ACTFL-informed evidence; official CEFR/ACTFL
+            certification claims are blocked unless externally accredited and legal-approved.
+        evidence_summary:
+          type: object
+          additionalProperties: true
     AnalyticsEvent:
       type: object
-      required: [client_event_id, event_type, occurred_at]
+      required:
+      - client_event_id
+      - event_type
+      - occurred_at
       properties:
-        client_event_id: {type: string}
-        event_type: {type: string}
-        occurred_at: {type: string, format: date-time}
-        payload: {type: object, additionalProperties: true}
+        client_event_id:
+          type: string
+        event_type:
+          type: string
+        occurred_at:
+          type: string
+          format: date-time
+        payload:
+          type: object
+          additionalProperties: true
+    AnalyticsEventsResponse:
+      type: object
+      required:
+      - accepted_event_ids
+      - operator_dashboard_input_recorded
+      - privacy
+      - provider_call_attempted
+      - network_call_attempted
+      - product_posture
+      - authorization_effect
+      properties:
+        accepted_event_ids:
+          type: array
+          items:
+            type: string
+        operator_dashboard_input_recorded:
+          type: boolean
+          enum:
+          - true
+        privacy:
+          type: object
+          additionalProperties: true
+        provider_call_attempted:
+          type: boolean
+          enum:
+          - false
+        network_call_attempted:
+          type: boolean
+          enum:
+          - false
+        product_posture:
+          type: string
+          enum:
+          - NOT_READY
+        authorization_effect:
+          type: string
+          enum:
+          - none
