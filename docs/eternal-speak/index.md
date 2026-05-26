@@ -35,6 +35,7 @@ Eternal Speak is the Mexican-first Spanish learning product strategy: an Android
 - `32-content-production-operating-model.md` — P2.3 content production operating model: author/reviewer roles, throughput model, cost per lesson/audio asset, contractor/IP checklist, release cadence, and content QA board.
 - `33-post-p0-p1-p2-audit-and-implementation-backlog.md` — post-P0/P1/P2 audit and implementation backlog: artifact coverage, guardrail consistency, gap register, build-ready epics, MVP release gates, and validation/CI plan.
 - `34-llm-api-access-and-wiki-ingestion-plan.md` — LLM API access, provider routing, customer-tier quotas, cost controls, security, evaluation harness, speech provider strategy, API additions, and local LLM Wiki ingestion plan.
+- `android/android-ui-full-reset-blueprint-2026-05-24.md` — canonical Android UI full reset blueprint: demolition order, competitor findings, typed state plan, five-tab IA, Android skills usage, and verification gates.
 
 - `product-spec-package/README.md` — consolidated PRD/MVP/UX/AI/architecture/CMS/assessment/monetization/backlog product spec package; detailed lessons intentionally deferred.
   - `product-spec-package/11-implementation-issue-set.md` — implementation-ready epics/issues and acceptance criteria.

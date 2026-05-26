@@ -2911,6 +2911,14 @@ class AIAgent:
             and getattr(self, "platform", "") == "cli"
         )
 
+    def _format_compression_status_message(self) -> str:
+        """Return the user-visible status for the next context compression."""
+        current_count = getattr(self.context_compressor, "compression_count", 0) or 0
+        return (
+            f"🗜️ Compacting context #{current_count + 1} — "
+            "summarizing earlier conversation so I can continue..."
+        )
+
     def _emit_status(self, message: str) -> None:
         """Emit a lifecycle status message to both CLI and gateway channels.
 
@@ -10672,9 +10680,7 @@ class AIAgent:
             f"{approx_tokens:,}" if approx_tokens else "unknown", self.model,
             focus_topic,
         )
-        self._emit_status(
-            "🗜️ Compacting context — summarizing earlier conversation so I can continue..."
-        )
+        self._emit_status(self._format_compression_status_message())
 
         # Notify external memory provider before compression discards context
         if self._memory_manager:
