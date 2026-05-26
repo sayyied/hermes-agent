@@ -4182,6 +4182,73 @@ def run_conversation(
         except Exception as exc:
             logger.warning("post_llm_call hook failed: %s", exc)
 
+    # Travis custom learning/guardrail hook: validate and optionally correct
+    # the final response before it is returned or synced to external memory.
+    if final_response and not interrupted:
+        try:
+            from agent.learning_hooks import on_response_generate
+
+            all_tool_calls = []
+            for m in messages:
+                if m.get("role") == "assistant" and m.get("tool_calls"):
+                    all_tool_calls.extend(m["tool_calls"])
+            final_response = on_response_generate(
+                agent,
+                response_text=final_response,
+                context={
+                    "user_message": original_user_message,
+                    "api_calls": api_call_count,
+                    "tool_count": sum(1 for m in messages if m.get("role") == "tool"),
+                    "tool_calls": all_tool_calls,
+                    "model": agent.model,
+                    "completed": completed,
+                },
+            )
+        except Exception as exc:
+            logger.debug("Guardrails check failed: %s", exc)
+
+    # Travis custom learning reflection hook: run post-task reflection in the
+    # background so response delivery is not blocked.
+    if final_response and not interrupted:
+        try:
+            _error_count = sum(
+                1 for m in messages
+                if m.get("role") == "tool"
+                and "error" in str(m.get("content", "")).lower()
+            )
+            _messages_snapshot = list(messages)
+            _user_msg = original_user_message
+            _final_resp = final_response
+            _api_calls = api_call_count
+            _completed = completed
+            _budget_used = getattr(agent, "iteration_budget", None)
+            _budget_used = _budget_used.used if _budget_used else 0
+
+            def _run_reflection():
+                import asyncio as _asyncio
+                try:
+                    from agent.learning_hooks import on_conversation_complete
+                    loop = _asyncio.new_event_loop()
+                    _asyncio.set_event_loop(loop)
+                    loop.run_until_complete(on_conversation_complete(
+                        agent_instance=agent,
+                        user_message=_user_msg,
+                        final_response=_final_resp,
+                        messages=_messages_snapshot,
+                        api_calls=_api_calls,
+                        completed=_completed,
+                        iteration_budget_used=_budget_used,
+                        error_count=_error_count,
+                    ))
+                    loop.close()
+                except Exception as exc:
+                    logger.debug("Learning reflection failed: %s", exc)
+
+            t = threading.Thread(target=_run_reflection, daemon=True, name="learning-reflection")
+            t.start()
+        except Exception as exc:
+            logger.debug("Failed to spawn learning reflection: %s", exc)
+
     # Extract reasoning from the CURRENT turn only.  Walk backwards
     # but stop at the user message that started this turn — anything
     # earlier is from a prior turn and must not leak into the reasoning

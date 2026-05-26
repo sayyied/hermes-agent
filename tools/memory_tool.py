@@ -49,6 +49,22 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+
+def _log_memory_success(event: str, target: str, **fields: Any) -> None:
+    """Best-effort structured success logging for memory mutations."""
+    try:
+        logger.info("%s target=%s fields=%s", event, target, fields)
+    except Exception:
+        pass
+
+
+def _log_memory_failure(event: str, target: str, error: str, **fields: Any) -> None:
+    """Best-effort structured failure logging for memory mutations."""
+    try:
+        logger.warning("%s target=%s error=%s fields=%s", event, target, error, fields)
+    except Exception:
+        pass
+
 # Where memory files live — resolved dynamically so profile overrides
 # (HERMES_HOME env var changes) are always respected.  The old module-level
 # constant was cached at import time and could go stale if a profile switch

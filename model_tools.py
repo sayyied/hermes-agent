@@ -798,6 +798,34 @@ def handle_function_call(
             if block_message is not None:
                 return json.dumps({"error": block_message}, ensure_ascii=False)
 
+        # Central policy metadata gate. Dynamic/plugin/MCP tools must declare
+        # enough policy metadata to be safely authorized before dispatch, and
+        # model-originated calls are denied for tools that explicitly disallow
+        # them. This runs before dispatch so unsafe tools cannot execute first.
+        try:
+            get_policy_metadata = getattr(registry, "get_policy_metadata", None)
+            policy_metadata = get_policy_metadata(function_name) if get_policy_metadata else None
+            if policy_metadata:
+                required_policy_fields = (
+                    "action_class",
+                    "resource_type",
+                    "audit_level",
+                    "side_effects",
+                    "disallow_model_origin",
+                )
+                toolset = str(policy_metadata.get("toolset") or "")
+                dynamic_policy_surface = (
+                    toolset.startswith(("plugin", "mcp"))
+                    or function_name.startswith(("plugin_", "mcp_"))
+                )
+                if dynamic_policy_surface and any(policy_metadata.get(field) is None for field in required_policy_fields):
+                    return json.dumps({"error": "⛔ Policy denied tool call: missing policy metadata"}, ensure_ascii=False)
+                if policy_metadata.get("disallow_model_origin") is True:
+                    return json.dumps({"error": "⛔ Policy denied tool call: model-originated invocation is not allowed"}, ensure_ascii=False)
+        except Exception as _policy_err:
+            logger.debug("Tool policy metadata gate error: %s", _policy_err)
+            return json.dumps({"error": "⛔ Policy denied tool call: policy metadata check failed"}, ensure_ascii=False)
+
         # ACP/Zed edit approval runs before any file mutation.  The requester
         # is bound via ContextVar only for ACP sessions, so CLI/gateway paths
         # are unaffected when it is unset.

@@ -86,57 +86,59 @@ def _file_imports_module(filepath: Path, module_name: str) -> bool:
         return False
 
 
+def _conversation_loop_files() -> list[Path]:
+    """Return active conversation-loop locations across upstream refactors."""
+    return [
+        AGENT_DIR / "run_agent.py",
+        AGENT_DIR / "agent" / "conversation_loop.py",
+    ]
+
+
+def _find_hook_location(hook_name: str, require_call: bool = False) -> Optional[Path]:
+    needle = f"{hook_name}(" if require_call else hook_name
+    for path in _conversation_loop_files():
+        if _file_contains(path, [needle]):
+            return path
+    return None
+
+
 def check_conversation_complete_hook() -> CheckResult:
-    """Verify on_conversation_complete is wired into run_agent.py."""
-    run_agent = AGENT_DIR / "run_agent.py"
-    
-    if not _file_contains(run_agent, ["on_conversation_complete"]):
+    """Verify on_conversation_complete is wired into the active conversation loop."""
+    hook_file = _find_hook_location("on_conversation_complete", require_call=True)
+    if hook_file is None:
         return CheckResult(
             name="conversation-complete-hook",
             passed=False,
             severity="critical",
-            message="on_conversation_complete NOT imported or called in run_agent.py",
-            fix_hint="Add import and call at end of run_conversation() after guardrails check"
+            message="on_conversation_complete NOT called in run_agent.py or agent/conversation_loop.py",
+            fix_hint="Add on_conversation_complete() call in the active conversation response path"
         )
-    
-    # Verify it's actually called, not just imported
-    content = run_agent.read_text()
-    # Look for the actual call pattern
-    if "on_conversation_complete(" not in content:
-        return CheckResult(
-            name="conversation-complete-hook",
-            passed=False,
-            severity="critical",
-            message="on_conversation_complete imported but never called",
-            fix_hint="Add on_conversation_complete() call in run_conversation() return path"
-        )
-    
+
     return CheckResult(
         name="conversation-complete-hook",
         passed=True,
         severity="critical",
-        message="on_conversation_complete wired into run_agent.py"
+        message=f"on_conversation_complete wired into {hook_file.relative_to(AGENT_DIR)}"
     )
 
 
 def check_response_generate_hook() -> CheckResult:
-    """Verify on_response_generate is wired into run_agent.py."""
-    run_agent = AGENT_DIR / "run_agent.py"
-    
-    if not _file_contains(run_agent, ["on_response_generate"]):
+    """Verify on_response_generate is wired into the active conversation loop."""
+    hook_file = _find_hook_location("on_response_generate")
+    if hook_file is None:
         return CheckResult(
             name="response-generate-hook",
             passed=False,
             severity="critical",
-            message="on_response_generate NOT imported in run_agent.py",
-            fix_hint="Add import from agent.learning_hooks at response delivery point"
+            message="on_response_generate NOT imported in run_agent.py or agent/conversation_loop.py",
+            fix_hint="Add import from agent.learning_hooks at the response delivery point"
         )
-    
+
     return CheckResult(
         name="response-generate-hook",
         passed=True,
         severity="critical",
-        message="on_response_generate wired into run_agent.py"
+        message=f"on_response_generate wired into {hook_file.relative_to(AGENT_DIR)}"
     )
 
 
