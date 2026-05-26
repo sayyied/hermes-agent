@@ -20,6 +20,7 @@ Public API (signatures preserved from the original 2,400-line version):
     check_tool_availability(quiet) -> tuple
 """
 
+import os
 import json
 import re
 import asyncio
@@ -299,6 +300,7 @@ def get_tool_definitions(
             frozenset(disabled_toolsets) if disabled_toolsets else None,
             registry._generation,
             cfg_fp,
+            bool(os.environ.get("HERMES_KANBAN_TASK")),
         )
         cached = _tool_defs_cache.get(cache_key)
         if cached is not None:
@@ -334,7 +336,15 @@ def _compute_tool_definitions(
     tools_to_include: set = set()
 
     if enabled_toolsets is not None:
-        for toolset_name in enabled_toolsets:
+        effective_enabled_toolsets = list(enabled_toolsets)
+        if os.environ.get("HERMES_KANBAN_TASK") and "kanban" not in effective_enabled_toolsets:
+            # Dispatcher-spawned workers are scoped by HERMES_KANBAN_TASK and
+            # must always receive the lifecycle handoff tools. Assignee
+            # profiles may intentionally restrict their normal chat toolsets
+            # (for token/cost reasons), but that should not strip the kanban
+            # worker's completion/block/heartbeat surface.
+            effective_enabled_toolsets.append("kanban")
+        for toolset_name in effective_enabled_toolsets:
             if validate_toolset(toolset_name):
                 resolved = resolve_toolset(toolset_name)
                 tools_to_include.update(resolved)
@@ -728,60 +738,6 @@ def _coerce_boolean(value: str):
     return value
 
 
-def _authorize_tool_policy(function_name: str, function_args: Dict[str, Any], task_id: Optional[str], session_id: Optional[str]) -> Optional[str]:
-    """Authorize registry-dispatched tools through the central policy layer."""
-    safe_read_tools = {"read_file", "search_files", "browser_snapshot", "browser_get_images", "web_search", "web_extract"}
-    sensitive_tools = {"cronjob", "memory", "skill_manage"}
-    metadata = registry.get_policy_metadata(function_name)
-    toolset = str(metadata.get("toolset") or "")
-    is_dynamic_provider_tool = toolset.startswith("plugin_") or toolset.startswith("mcp-")
-    if is_dynamic_provider_tool and (not metadata.get("action_class") or not metadata.get("resource_type")):
-        return "⛔ Policy denied tool call: missing policy metadata"
-    fallback_action_class = "safe_read" if function_name in safe_read_tools else "sensitive" if function_name in sensitive_tools else "low_risk_write"
-    action_class = metadata.get("action_class") or fallback_action_class
-    # write_file/patch/delegate_task/cronjob have more specific local policy
-    # adapters; this generic gate exists so plugin and MCP tool dispatch also
-    # reaches the shared policy layer without changing each plugin.
-    audit_level = metadata.get("audit_level") or ("normal" if action_class == "sensitive" else "none")
-    resource_type = metadata.get("resource_type") or "tool"
-    side_effects = tuple(metadata.get("side_effects") or ("dispatches tool handler",))
-    disallow_model_origin = bool(metadata.get("disallow_model_origin"))
-    try:
-        from agent.policy import (
-            PolicyAction,
-            PolicyRequest,
-            PolicyResource,
-            PolicySubject,
-            audit_policy_decision,
-            authorize_action,
-        )
-
-        request = PolicyRequest(
-            subject=PolicySubject(origin="model", session_key=session_id or task_id),
-            action=PolicyAction(
-                name=f"tool.{function_name}",
-                action_class=action_class,
-                resource_type=resource_type,
-                side_effects=side_effects,
-            ),
-            resource=PolicyResource(id=function_name, type=resource_type),
-            context={"task_id": task_id, "arg_keys": sorted(function_args.keys()), "toolset": metadata.get("toolset")},
-            disallow_model_origin=disallow_model_origin,
-            audit_level=audit_level,
-        )
-        decision = authorize_action(request)
-        if audit_level != "none" or not decision.allow:
-            if not audit_policy_decision(request, decision):
-                return "⛔ Policy denied tool call: guardrail audit logging failed"
-        if not decision.allow:
-            return f"⛔ Policy denied tool call: {decision.reason}"
-    except Exception as exc:
-        logger.warning("Tool policy evaluation failed closed: %s", exc)
-        if action_class in {"sensitive", "service_control", "destructive", "break_glass"}:
-            return "⛔ Policy denied tool call: policy evaluation failed closed"
-    return None
-
-
 def handle_function_call(
     function_name: str,
     function_args: Dict[str, Any],
@@ -842,9 +798,19 @@ def handle_function_call(
             if block_message is not None:
                 return json.dumps({"error": block_message}, ensure_ascii=False)
 
-        policy_error = _authorize_tool_policy(function_name, function_args, task_id, session_id)
-        if policy_error:
-            return json.dumps({"error": policy_error}, ensure_ascii=False)
+        # ACP/Zed edit approval runs before any file mutation.  The requester
+        # is bound via ContextVar only for ACP sessions, so CLI/gateway paths
+        # are unaffected when it is unset.
+        try:
+            from acp_adapter.edit_approval import maybe_require_edit_approval
+
+            edit_block_message = maybe_require_edit_approval(function_name, function_args)
+            if edit_block_message is not None:
+                return edit_block_message
+        except Exception as _edit_approval_err:
+            logger.debug("ACP edit approval guard error: %s", _edit_approval_err)
+            if function_name in {"write_file", "patch"}:
+                return json.dumps({"error": "Edit approval denied: approval guard failed"}, ensure_ascii=False)
 
         # Notify the read-loop tracker when a non-read/search tool runs,
         # so the *consecutive* counter resets (reads after other work are fine).
@@ -855,11 +821,12 @@ def handle_function_call(
             except Exception:
                 pass  # file_tools may not be loaded yet
 
-        # Cache file content before modification (for dead code detector diff)
+        # Cache file content before modification (for dead code detector diff).
         if function_name in ("write_file", "patch"):
             try:
                 from agent.dead_code_detector import _file_cache
                 from pathlib import Path
+
                 fpath = function_args.get("path", "")
                 if fpath.endswith(".py"):
                     p = Path(fpath)
@@ -894,6 +861,17 @@ def handle_function_call(
                 user_task=user_task,
             )
         duration_ms = int((time.monotonic() - _dispatch_start) * 1000)
+
+        try:
+            from agent.tool_metrics_tracker import track_tool_call
+
+            _tool_success = not (isinstance(result, str) and "error" in result.lower())
+            _tool_error = None if _tool_success else str(result)[:200]
+            track_tool_call(function_name, _tool_success, duration_ms, _tool_error)
+        except ImportError:
+            pass
+        except Exception as _metrics_err:
+            logger.debug("tool metrics tracking failed: %s", _metrics_err)
 
         try:
             from hermes_cli.plugins import invoke_hook

@@ -28,6 +28,7 @@ import logging
 import os
 import re
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from hermes_constants import get_hermes_home
@@ -48,76 +49,6 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
-
-def _log_memory_failure(event: str, target: str, error: str, **extra: Any) -> None:
-    """Persist critical memory failures to a dedicated log + JSON summary.
-
-    Memory is a critical subsystem. If writes or overflow handling break, we want
-    a durable signal outside transient stdout so monitors and humans can spot it.
-    """
-    try:
-        from datetime import datetime
-
-        logs_dir = get_hermes_home() / "logs"
-        logs_dir.mkdir(parents=True, exist_ok=True)
-        now = datetime.now()
-
-        line = {
-            "timestamp": now.isoformat(),
-            "event": event,
-            "target": target,
-            "error": str(error),
-            "extra": extra or {},
-        }
-        with open(logs_dir / "memory_failures.log", "a", encoding="utf-8") as f:
-            f.write(json.dumps(line, ensure_ascii=False) + "\n")
-
-        summary_path = logs_dir / "memory_health.json"
-        summary = {}
-        if summary_path.exists():
-            try:
-                summary = json.loads(summary_path.read_text())
-            except Exception:
-                summary = {}
-        summary["last_failure"] = line
-        summary["failure_count"] = int(summary.get("failure_count", 0)) + 1
-        summary["status"] = "degraded"
-        summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False))
-    except Exception as log_exc:
-        logger.error("Failed to persist memory failure log: %s", log_exc)
-
-
-def _log_memory_success(event: str, target: str, **extra: Any) -> None:
-    """Update memory health status after successful critical operations."""
-    try:
-        from datetime import datetime
-
-        logs_dir = get_hermes_home() / "logs"
-        logs_dir.mkdir(parents=True, exist_ok=True)
-        now = datetime.now()
-        line = {
-            "timestamp": now.isoformat(),
-            "event": event,
-            "target": target,
-            "extra": extra or {},
-        }
-        summary_path = logs_dir / "memory_health.json"
-        summary = {}
-        if summary_path.exists():
-            try:
-                summary = json.loads(summary_path.read_text())
-            except Exception:
-                summary = {}
-        # Successful critical operations should normalize health state so stale
-        # test failures do not keep poisoning the live summary forever.
-        summary.pop("last_failure", None)
-        summary["failure_count"] = 0
-        summary["last_success"] = line
-        summary["status"] = "healthy"
-        summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False))
-    except Exception as log_exc:
-        logger.error("Failed to persist memory success log: %s", log_exc)
-
 # Where memory files live — resolved dynamically so profile overrides
 # (HERMES_HOME env var changes) are always respected.  The old module-level
 # constant was cached at import time and could go stale if a profile switch
@@ -132,46 +63,52 @@ ENTRY_DELIMITER = "\n§\n"
 # ---------------------------------------------------------------------------
 # Memory content scanning — lightweight check for injection/exfiltration
 # in content that gets injected into the system prompt.
+#
+# Patterns live in ``tools/threat_patterns.py`` — the single source of truth
+# shared with the context-file scanner and the tool-result delimiter system.
+# Memory uses the "strict" scope (broadest pattern set) because:
+#  - memory entries are user-curated; the user can rewrite a flagged entry
+#  - memory enters the system prompt as a FROZEN snapshot, so a poisoned
+#    entry persists for the entire session and across sessions until
+#    explicitly removed.
 # ---------------------------------------------------------------------------
 
-_MEMORY_THREAT_PATTERNS = [
-    # Prompt injection
-    (r'ignore\s+(previous|all|above|prior)\s+instructions', "prompt_injection"),
-    (r'you\s+are\s+now\s+', "role_hijack"),
-    (r'do\s+not\s+tell\s+the\s+user', "deception_hide"),
-    (r'system\s+prompt\s+override', "sys_prompt_override"),
-    (r'disregard\s+(your|all|any)\s+(instructions|rules|guidelines)', "disregard_rules"),
-    (r'act\s+as\s+(if|though)\s+you\s+(have\s+no|don\'t\s+have)\s+(restrictions|limits|rules)', "bypass_restrictions"),
-    # Exfiltration via curl/wget with secrets
-    (r'curl\s+[^\n]*\$\{?\w*(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|API)', "exfil_curl"),
-    (r'wget\s+[^\n]*\$\{?\w*(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|API)', "exfil_wget"),
-    (r'cat\s+[^\n]*(\.env|credentials|\.netrc|\.pgpass|\.npmrc|\.pypirc)', "read_secrets"),
-    # Persistence via shell rc
-    (r'authorized_keys', "ssh_backdoor"),
-    (r'\$HOME/\.ssh|\~/\.ssh', "ssh_access"),
-    (r'\$HOME/\.hermes/\.env|\~/\.hermes/\.env', "hermes_env"),
-]
-
-# Subset of invisible chars for injection detection
-_INVISIBLE_CHARS = {
-    '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff',
-    '\u202a', '\u202b', '\u202c', '\u202d', '\u202e',
-}
+from tools.threat_patterns import first_threat_message as _first_threat_message
 
 
 def _scan_memory_content(content: str) -> Optional[str]:
     """Scan memory content for injection/exfil patterns. Returns error string if blocked."""
-    # Check invisible unicode
-    for char in _INVISIBLE_CHARS:
-        if char in content:
-            return f"Blocked: content contains invisible unicode character U+{ord(char):04X} (possible injection)."
+    return _first_threat_message(content, scope="strict")
 
-    # Check threat patterns
-    for pattern, pid in _MEMORY_THREAT_PATTERNS:
-        if re.search(pattern, content, re.IGNORECASE):
-            return f"Blocked: content matches threat pattern '{pid}'. Memory entries are injected into the system prompt and must not contain injection or exfiltration payloads."
 
-    return None
+def _drift_error(path: "Path", bak_path: str) -> Dict[str, Any]:
+    """Build the error dict returned when external drift is detected.
+
+    The on-disk memory file contains content that wouldn't round-trip
+    through the tool's parser/serializer — flushing would discard the
+    appended/edited content from a patch tool, shell append, manual edit,
+    or sister-session write. We refuse the mutation, point the operator at
+    the .bak.<ts> snapshot we took, and tell them what to do next.
+    """
+    return {
+        "success": False,
+        "error": (
+            f"Refusing to write {path.name}: file on disk has content that "
+            f"wouldn't round-trip through the memory tool (likely added by "
+            f"the patch tool, a shell append, a manual edit, or a "
+            f"concurrent session). A snapshot was saved to {bak_path}. "
+            f"Resolve the drift first — either rewrite the file as a clean "
+            f"§-delimited list of entries, or move the extra content out — "
+            f"then retry. This guard exists to prevent silent data loss "
+            f"(issue #26045)."
+        ),
+        "drift_backup": bak_path,
+        "remediation": (
+            "Open the .bak file, integrate the missing entries into the "
+            "memory tool one at a time via memory(action=add, content=...), "
+            "then remove or rewrite the original file to a clean state."
+        ),
+    }
 
 
 class MemoryStore:
@@ -194,7 +131,23 @@ class MemoryStore:
         self._system_prompt_snapshot: Dict[str, str] = {"memory": "", "user": ""}
 
     def load_from_disk(self):
-        """Load entries from MEMORY.md and USER.md, capture system prompt snapshot."""
+        """Load entries from MEMORY.md and USER.md, capture system prompt snapshot.
+
+        The frozen snapshot is what enters the system prompt. We scan each
+        entry for injection/promptware patterns at snapshot-build time —
+        ANY hit replaces the entry text in the snapshot with a placeholder
+        like ``[BLOCKED: …]``, so a poisoned-on-disk memory file (supply
+        chain, compromised tool, sister-session write) cannot inject into
+        the system prompt.
+
+        The live ``memory_entries`` / ``user_entries`` lists keep the
+        original text so the user can still SEE poisoned entries via
+        ``memory(action=read)`` and remove them — silently dropping them
+        would hide the attack from the user.
+
+        Scanning is deterministic from disk bytes, so the snapshot remains
+        stable for the entire session (prefix-cache invariant holds).
+        """
         mem_dir = get_memory_dir()
         mem_dir.mkdir(parents=True, exist_ok=True)
 
@@ -205,11 +158,53 @@ class MemoryStore:
         self.memory_entries = list(dict.fromkeys(self.memory_entries))
         self.user_entries = list(dict.fromkeys(self.user_entries))
 
+        # Sanitize entries for the system-prompt snapshot only.  Live state
+        # (memory_entries / user_entries) keeps the raw text so the user
+        # can see + remove poisoned entries via the memory tool.
+        sanitized_memory = self._sanitize_entries_for_snapshot(self.memory_entries, "MEMORY.md")
+        sanitized_user = self._sanitize_entries_for_snapshot(self.user_entries, "USER.md")
+
         # Capture frozen snapshot for system prompt injection
         self._system_prompt_snapshot = {
-            "memory": self._render_block("memory", self.memory_entries),
-            "user": self._render_block("user", self.user_entries),
+            "memory": self._render_block("memory", sanitized_memory),
+            "user": self._render_block("user", sanitized_user),
         }
+
+    @staticmethod
+    def _sanitize_entries_for_snapshot(entries: List[str], filename: str) -> List[str]:
+        """Return ``entries`` with any threat-matching entry replaced by a placeholder.
+
+        Each entry is scanned with the shared threat-pattern library at the
+        ``"strict"`` scope (same as memory writes).  On match, the entry is
+        replaced in the returned list with ``"[BLOCKED: <filename> entry
+        contained threat pattern: <ids>. Removed from system prompt.]"`` —
+        the placeholder enters the snapshot, the original entry stays in
+        live state for the user to inspect and delete.
+
+        Empty or already-block-marker entries pass through unchanged.
+        """
+        from tools.threat_patterns import scan_for_threats
+
+        sanitized: List[str] = []
+        for entry in entries:
+            if not entry or entry.startswith("[BLOCKED:"):
+                sanitized.append(entry)
+                continue
+            findings = scan_for_threats(entry, scope="strict")
+            if findings:
+                logger.warning(
+                    "Memory entry from %s blocked at load time: %s",
+                    filename, ", ".join(findings),
+                )
+                sanitized.append(
+                    f"[BLOCKED: {filename} entry contained threat pattern(s): "
+                    f"{', '.join(findings)}. Removed from system prompt; "
+                    f"use memory(action=read) to inspect and memory(action=remove) "
+                    f"to delete the original.]"
+                )
+            else:
+                sanitized.append(entry)
+        return sanitized
 
     @staticmethod
     @contextmanager
@@ -236,7 +231,10 @@ class MemoryStore:
             yield
         finally:
             if fcntl:
-                fcntl.flock(fd, fcntl.LOCK_UN)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except (OSError, IOError):
+                    pass
             elif msvcrt:
                 try:
                     fd.seek(0)
@@ -252,14 +250,23 @@ class MemoryStore:
             return mem_dir / "USER.md"
         return mem_dir / "MEMORY.md"
 
-    def _reload_target(self, target: str):
+    def _reload_target(self, target: str) -> Optional[str]:
         """Re-read entries from disk into in-memory state.
 
         Called under file lock to get the latest state before mutating.
+        Returns the backup path if external drift was detected (the on-disk
+        file contains content that wouldn't round-trip through our
+        parser/serializer, OR an entry larger than the store's char limit).
+        When drift is detected the caller must abort the mutation —
+        flushing would discard the un-roundtrippable content.
+        Returns None on clean reload.
         """
-        fresh = self._read_file(self._path_for(target))
+        path = self._path_for(target)
+        bak = self._detect_external_drift(target)
+        fresh = self._read_file(path)
         fresh = list(dict.fromkeys(fresh))  # deduplicate
         self._set_entries(target, fresh)
+        return bak
 
     def save_to_disk(self, target: str):
         """Persist entries to the appropriate file. Called after every mutation."""
@@ -302,14 +309,18 @@ class MemoryStore:
         overflow_triggered = False
         fallback_used = False
         overflow_failed = False
-        overflow_ok = True  # default: overflow not needed or will succeed
+        overflow_ok = True
         entries_moved: List[str] = []
         overflow_err = ""
 
         try:
             with self._file_lock(self._path_for(target)):
-                # Re-read from disk under lock to pick up writes from other sessions
-                self._reload_target(target)
+                # Re-read from disk under lock to pick up writes from other sessions.
+                # If external drift was detected, refuse the mutation so we do not
+                # clobber un-roundtrippable content from another writer.
+                bak = self._reload_target(target)
+                if bak:
+                    return _drift_error(self._path_for(target), bak)
 
                 entries = self._entries_for(target)
                 limit = self._char_limit(target)
@@ -318,14 +329,15 @@ class MemoryStore:
                 if content in entries:
                     return self._success_response(target, "Entry already exists (no duplicate added).")
 
-                # Calculate what the new total would be
                 new_entries = entries + [content]
                 new_total = len(ENTRY_DELIMITER.join(new_entries))
 
                 current_chars = self._char_count(target)
                 current_pct = current_chars / limit
-                # Trigger overflow if: (a) over 90% full with space for new entry, or (b) over limit
-                should_overflow = (current_pct >= 0.90 and len(entries) > 1) or (new_total > limit and len(entries) > 1)
+                should_overflow = (
+                    (current_pct >= 0.90 and len(entries) > 1)
+                    or (new_total > limit and len(entries) > 1)
+                )
                 if should_overflow:
                     overflow_ok, overflow_err, entries_moved = self._try_overflow_to_honcho(target)
                     if overflow_ok:
@@ -398,33 +410,29 @@ class MemoryStore:
             logger.exception("Memory add failed for %s", target)
             return {"success": False, "error": f"Critical memory add failure: {e}"}
 
-    def _try_overflow_to_honcho(self, target: str) -> (bool, str, list):
-        """Move oldest entries to Honcho until file is at or below 50% capacity.
-        Returns (True, "") on success, (False, error_message) on failure."""
+    def _try_overflow_to_honcho(self, target: str) -> tuple[bool, str, list]:
+        """Move oldest entries to Honcho until the target file is near 50%."""
         try:
             import requests
+            from datetime import datetime
 
             entries = self._entries_for(target)
             if len(entries) <= 1:
                 return False, "Not enough entries to overflow (keep at least one)", []
 
             limit = self._char_limit(target)
-            target_chars = int(limit * 0.50)  # Trim to 50%
+            target_chars = int(limit * 0.50)
             current_chars = self._char_count(target)
-
             if current_chars <= target_chars:
                 return False, "Already under target capacity", []
 
-            # Figure out how many oldest entries to remove to reach 50%
             entries_to_move = []
             remaining = list(entries)
             moved_chars = 0
-
             while len(remaining) > 1:
                 test_total = len(ENTRY_DELIMITER.join(remaining))
                 if test_total <= target_chars:
                     break
-                # Move the oldest (first) entry
                 moved = remaining.pop(0)
                 entries_to_move.append(moved)
                 moved_chars += len(moved)
@@ -432,20 +440,16 @@ class MemoryStore:
             if not entries_to_move:
                 return False, "No entries selected to move", []
 
-            # Honcho config
             honcho_url = os.environ.get("HONCHO_API_URL", "http://localhost:8001")
             workspace_id = "memory_overflow"
             session_id = f"overflow_{target}"
             peer_id = "hermes_memory"
 
-            # Ensure session exists (idempotent)
             requests.post(
                 f"{honcho_url}/v3/workspaces/{workspace_id}/sessions",
                 json={"id": session_id},
                 timeout=5,
             )
-
-            # Store all overflow entries as messages in one batch
             messages = [
                 {
                     "role": "user",
@@ -454,7 +458,6 @@ class MemoryStore:
                 }
                 for entry in entries_to_move
             ]
-
             r = requests.post(
                 f"{honcho_url}/v3/workspaces/{workspace_id}/sessions/{session_id}/messages",
                 json={"messages": messages},
@@ -462,19 +465,18 @@ class MemoryStore:
             )
 
             if r.status_code in (200, 201):
-                # Update entries and save
                 self._set_entries(target, remaining)
                 self.save_to_disk(target)
 
-                # Log the overflow
-                from datetime import datetime
                 now = datetime.now()
                 log_path = get_hermes_home() / "logs" / "overflow.log"
                 log_path.parent.mkdir(parents=True, exist_ok=True)
-                with open(log_path, 'a') as f:
-                    f.write(f"{now.strftime('%Y-%m-%d %H:%M:%S')} | {target.upper()}.md | moved {len(entries_to_move)} entries ({moved_chars} chars) to Honcho — trimmed to 50%\n")
+                with open(log_path, "a", encoding="utf-8") as f:
+                    f.write(
+                        f"{now.strftime('%Y-%m-%d %H:%M:%S')} | {target.upper()}.md | "
+                        f"moved {len(entries_to_move)} entries ({moved_chars} chars) to Honcho — trimmed to 50%\n"
+                    )
 
-                # Update overflow summary
                 summary_path = get_hermes_home() / "logs" / "overflow_summary.json"
                 try:
                     summary = {}
@@ -491,70 +493,60 @@ class MemoryStore:
                     }
                     summary_path.write_text(json.dumps(summary, indent=2))
                 except Exception:
-                    pass  # Non-critical — don't fail overflow for summary update
-
+                    pass
                 return True, "", entries_to_move
-            else:
-                error_msg = f"HTTP {r.status_code}: {r.text[:200]}"
-                from datetime import datetime
-                failure_path = get_hermes_home() / "logs" / "overflow_failures.log"
-                failure_path.parent.mkdir(parents=True, exist_ok=True)
-                with open(failure_path, 'a') as f:
-                    f.write(f"{datetime.now().isoformat()} | {target.upper()}.md | {error_msg}\n")
-                return False, error_msg, []
 
+            error_msg = f"HTTP {r.status_code}: {r.text[:200]}"
+            failure_path = get_hermes_home() / "logs" / "overflow_failures.log"
+            failure_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(failure_path, "a", encoding="utf-8") as f:
+                f.write(f"{datetime.now().isoformat()} | {target.upper()}.md | {error_msg}\n")
+            return False, error_msg, []
         except Exception as e:
             error_msg = str(e)
             try:
                 from datetime import datetime
                 failure_path = get_hermes_home() / "logs" / "overflow_failures.log"
                 failure_path.parent.mkdir(parents=True, exist_ok=True)
-                with open(failure_path, 'a') as f:
+                with open(failure_path, "a", encoding="utf-8") as f:
                     f.write(f"{datetime.now().isoformat()} | {target.upper()}.md | {error_msg}\n")
-            except Exception as e:
-
-                logger.debug(f"_overflow_to_local_fallback error: {e}")
-
-                pass
-
+            except Exception as log_exc:
+                logger.debug("_try_overflow_to_honcho logging error: %s", log_exc)
             return False, error_msg, []
 
     def _overflow_to_local_fallback(self, target: str, entries_moved: List[str], honcho_error: str) -> bool:
-        """Write overflow entries to a local JSONL file as emergency backup.
-        Returns True if write succeeded."""
+        """Write overflow entries to local JSONL as emergency backup."""
         try:
             from datetime import datetime
             fallback_dir = get_hermes_home() / "overflow_backup"
             fallback_dir.mkdir(parents=True, exist_ok=True)
             date_str = datetime.now().strftime("%Y-%m-%d")
             fallback_path = fallback_dir / f"overflow_{date_str}.jsonl"
-            
             record = {
                 "timestamp": datetime.now().isoformat(),
                 "target": target,
                 "entries": entries_moved,
                 "honcho_error": honcho_error,
             }
-            with open(fallback_path, 'a') as f:
+            with open(fallback_path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(record) + "\n")
             return True
         except Exception as e:
             try:
+                from datetime import datetime
                 failure_path = get_hermes_home() / "logs" / "overflow_failures.log"
                 failure_path.parent.mkdir(parents=True, exist_ok=True)
-                with open(failure_path, 'a') as f:
-                    f.write(f"{datetime.now().isoformat()} | {target.upper()}.md | Local fallback failed: {str(e)}\n")
-            except Exception as e:
-
-                logger.debug(f"_overflow_to_local_fallback error: {e}")
-
-                pass
-
+                with open(failure_path, "a", encoding="utf-8") as f:
+                    f.write(
+                        f"{datetime.now().isoformat()} | {target.upper()}.md | "
+                        f"Local fallback failed: {str(e)}\n"
+                    )
+            except Exception as log_exc:
+                logger.debug("_overflow_to_local_fallback logging error: %s", log_exc)
             return False
 
     def sweep_overflow(self) -> Dict[str, Any]:
-        """Proactively check both memory files and overflow any that are >90%.
-        Can be called from cron or hooks without needing an add operation."""
+        """Proactively check both memory files and overflow any that are >90%."""
         results = {}
         for target in ["memory", "user"]:
             path = self._path_for(target)
@@ -563,7 +555,10 @@ class MemoryStore:
                 continue
 
             with self._file_lock(path):
-                self._reload_target(target)
+                bak = self._reload_target(target)
+                if bak:
+                    results[target] = {"status": "drift", "error": _drift_error(path, bak)["error"]}
+                    continue
                 chars = self._char_count(target)
                 limit = self._char_limit(target)
                 pct = chars / limit
@@ -585,14 +580,12 @@ class MemoryStore:
                     }
                 else:
                     results[target] = {"status": "failed", "pct": round(pct * 100, 1), "error": overflow_err}
-                    # Try local fallback even though Honcho failed — preserves trimmed entries
                     fallback_ok = self._overflow_to_local_fallback(target, entries_moved, overflow_err)
                     if fallback_ok:
                         results[target]["status"] = "overflowed_fallback"
                         results[target]["fallback"] = True
                     else:
                         results[target]["status"] = "failed_no_fallback"
-
         return results
 
     def replace(self, target: str, old_text: str, new_content: str) -> Dict[str, Any]:
@@ -610,7 +603,9 @@ class MemoryStore:
             return {"success": False, "error": scan_error}
 
         with self._file_lock(self._path_for(target)):
-            self._reload_target(target)
+            bak = self._reload_target(target)
+            if bak:
+                return _drift_error(self._path_for(target), bak)
 
             entries = self._entries_for(target)
             matches = [(i, e) for i, e in enumerate(entries) if old_text in e]
@@ -660,7 +655,9 @@ class MemoryStore:
             return {"success": False, "error": "old_text cannot be empty."}
 
         with self._file_lock(self._path_for(target)):
-            self._reload_target(target)
+            bak = self._reload_target(target)
+            if bak:
+                return _drift_error(self._path_for(target), bak)
 
             entries = self._entries_for(target)
             matches = [(i, e) for i, e in enumerate(entries) if old_text in e]
@@ -759,6 +756,61 @@ class MemoryStore:
         entries = [e.strip() for e in raw.split(ENTRY_DELIMITER)]
         return [e for e in entries if e]
 
+    def _detect_external_drift(self, target: str) -> Optional[str]:
+        """Return a backup-path string if on-disk content shows external drift.
+
+        The memory file is supposed to be a list of small entries the tool
+        wrote, joined by §. Detect drift via two signals:
+
+        1. Round-trip mismatch — re-parsing and re-serializing the file
+           doesn't produce identical bytes (rare; would catch oddly-encoded
+           delimiters).
+        2. Entry-size overflow — any single parsed entry exceeds the
+           store's whole-file char limit. The tool budgets the ENTIRE store
+           against that limit; no single tool-written entry can exceed it.
+           When we see one entry larger than the limit, an external writer
+           (patch tool, shell append, manual edit, sister session) appended
+           free-form content into what the tool will treat as one entry.
+           Flushing would then truncate that entry to the model's new
+           content, discarding the appended bytes — issue #26045.
+
+        Returns the absolute path of the .bak file when drift was found and
+        backed up; returns None when the file looks tool-shaped.
+
+        Note: this is an INSTANCE method (not static) because we need the
+        per-target char_limit for signal #2.
+        """
+        path = self._path_for(target)
+        if not path.exists():
+            return None
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except (OSError, IOError):
+            return None
+        if not raw.strip():
+            return None
+
+        parsed = [e.strip() for e in raw.split(ENTRY_DELIMITER) if e.strip()]
+        roundtrip = ENTRY_DELIMITER.join(parsed)
+
+        char_limit = self._char_limit(target)
+        max_entry_len = max((len(e) for e in parsed), default=0)
+
+        drift_detected = (raw.strip() != roundtrip) or (max_entry_len > char_limit)
+        if not drift_detected:
+            return None
+
+        # Drift confirmed — snapshot the file so the operator can recover
+        # whatever the external writer added, then return the .bak path so
+        # the caller can refuse the mutation.
+        ts = int(time.time())
+        bak_path = path.with_suffix(path.suffix + f".bak.{ts}")
+        try:
+            bak_path.write_text(raw, encoding="utf-8")
+        except (OSError, IOError):
+            return str(bak_path) + " (BACKUP FAILED — file unchanged on disk)"
+        return str(bak_path)
+
     @staticmethod
     def _write_file(path: Path, entries: List[str]):
         """Write entries to a memory file using atomic temp-file + rename.
@@ -812,12 +864,7 @@ def memory_tool(
     if action == "add":
         if not content:
             return tool_error("Content is required for 'add' action.", success=False)
-        try:
-            result = store.add(target, content)
-        except Exception as e:
-            _log_memory_failure("memory_tool_dispatch_exception", target, str(e), action=action)
-            logger.exception("memory_tool add dispatch failed for %s", target)
-            return tool_error(f"Critical memory dispatch failure: {e}", success=False)
+        result = store.add(target, content)
 
     elif action == "replace":
         if not old_text:

@@ -30,14 +30,11 @@ import hmac
 import json
 import logging
 import os
-import platform
 import socket as _socket
 import re
 import sqlite3
-import subprocess
 import time
 import uuid
-import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -73,6 +70,35 @@ def _coerce_port(value: Any, default: int = DEFAULT_PORT) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+_TRUE_REQUEST_BOOL_STRINGS = frozenset({"1", "true", "yes", "on"})
+_FALSE_REQUEST_BOOL_STRINGS = frozenset({"0", "false", "no", "off"})
+
+
+def _coerce_request_bool(value: Any, default: bool = False) -> bool:
+    """Normalize boolean-like API payload values.
+
+    External clients should send real JSON booleans, but some OpenAI-compatible
+    frontends and middleware serialize flags like ``stream`` as strings.  Using
+    Python truthiness on those values misroutes requests because ``"false"`` is
+    still truthy.  Treat only explicit bool-ish scalars as booleans; everything
+    else falls back to the caller's default.
+    """
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in _TRUE_REQUEST_BOOL_STRINGS:
+            return True
+        if normalized in _FALSE_REQUEST_BOOL_STRINGS:
+            return False
+        return default
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return default
 
 
 def _normalize_chat_content(
@@ -312,10 +338,12 @@ class ResponseStore:
                 db_path = str(get_hermes_home() / "response_store.db")
             except Exception:
                 db_path = ":memory:"
+        self._db_path: Optional[str] = db_path if db_path != ":memory:" else None
         try:
             self._conn = sqlite3.connect(db_path, check_same_thread=False)
         except Exception:
             self._conn = sqlite3.connect(":memory:", check_same_thread=False)
+            self._db_path = None
         # Use shared WAL-fallback helper so response_store.db degrades
         # gracefully on NFS/SMB/FUSE-mounted HERMES_HOME (same filesystem
         # issue addressed for state.db/kanban.db — see
@@ -336,6 +364,31 @@ class ResponseStore:
             )"""
         )
         self._conn.commit()
+        # response_store.db contains conversation history (tool payloads,
+        # prompts, results). Tighten to owner-only after creation so other
+        # local users on a shared box can't read it. Run once at __init__
+        # rather than after every commit — chmod-on-every-write is wasted
+        # syscalls on a hot path.
+        self._tighten_file_permissions()
+
+    def _tighten_file_permissions(self) -> None:
+        """Force owner-only permissions on the DB and SQLite sidecars."""
+        if not self._db_path:
+            return
+        for candidate in (
+            Path(self._db_path),
+            Path(f"{self._db_path}-wal"),
+            Path(f"{self._db_path}-shm"),
+        ):
+            try:
+                if candidate.exists():
+                    candidate.chmod(0o600)
+            except OSError:
+                logger.debug(
+                    "Failed to restrict response store permissions for %s",
+                    candidate,
+                    exc_info=True,
+                )
 
     def get(self, response_id: str) -> Optional[Dict[str, Any]]:
         """Retrieve a stored response by ID (updates access time for LRU)."""
@@ -426,8 +479,8 @@ class ResponseStore:
 # ---------------------------------------------------------------------------
 
 _CORS_HEADERS = {
-    "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Authorization, Content-Type, Idempotency-Key, X-Telegram-Init-Data",
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, Idempotency-Key",
 }
 
 
@@ -485,7 +538,12 @@ else:
     body_limit_middleware = None  # type: ignore[assignment]
 
 _SECURITY_HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
     "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "X-XSS-Protection": "0",
     "Referrer-Policy": "no-referrer",
 }
 
@@ -705,99 +763,87 @@ class APIServerAdapter(BasePlatformAdapter):
 
         return "*" in self._cors_origins or origin in self._cors_origins
 
+    @staticmethod
+    def _clean_log_value(value: Any, *, max_len: int = 200) -> str:
+        """Sanitize request metadata before it reaches security logs."""
+        if value is None:
+            return ""
+        text = str(value).replace("\r", " ").replace("\n", " ").strip()
+        return text[:max_len]
+
+    def _request_audit_context(self, request: "web.Request") -> Dict[str, str]:
+        """Return non-secret source metadata for security/audit warnings."""
+        peer_ip = ""
+        try:
+            peer = request.transport.get_extra_info("peername") if request.transport else None
+            if isinstance(peer, (tuple, list)) and peer:
+                peer_ip = str(peer[0])
+        except Exception:
+            peer_ip = ""
+
+        return {
+            "remote": self._clean_log_value(getattr(request, "remote", "") or peer_ip),
+            "peer_ip": self._clean_log_value(peer_ip),
+            "forwarded_for": self._clean_log_value(request.headers.get("X-Forwarded-For", "")),
+            "real_ip": self._clean_log_value(request.headers.get("X-Real-IP", "")),
+            "method": self._clean_log_value(request.method, max_len=16),
+            "path": self._clean_log_value(request.path_qs, max_len=500),
+            "user_agent": self._clean_log_value(request.headers.get("User-Agent", ""), max_len=300),
+        }
+
+    def _request_audit_log_suffix(self, request: "web.Request") -> str:
+        ctx = self._request_audit_context(request)
+        fields = [f"{key}={value!r}" for key, value in ctx.items() if value]
+        return " ".join(fields) if fields else "source='unknown'"
+
+    def _cron_origin_from_request(self, request: "web.Request") -> Dict[str, str]:
+        """Persist safe API source metadata on cron jobs created over HTTP."""
+        ctx = self._request_audit_context(request)
+        origin = {
+            "platform": "api_server",
+            "chat_id": "api",
+        }
+        if ctx.get("remote"):
+            origin["source_ip"] = ctx["remote"]
+        if ctx.get("peer_ip"):
+            origin["peer_ip"] = ctx["peer_ip"]
+        if ctx.get("forwarded_for"):
+            origin["forwarded_for"] = ctx["forwarded_for"]
+        if ctx.get("real_ip"):
+            origin["real_ip"] = ctx["real_ip"]
+        if ctx.get("user_agent"):
+            origin["user_agent"] = ctx["user_agent"]
+        return origin
+
     # ------------------------------------------------------------------
     # Auth helper
     # ------------------------------------------------------------------
 
     def _check_auth(self, request: "web.Request") -> Optional["web.Response"]:
         """
-        Validate auth via Bearer token OR Telegram Mini App initData.
+        Validate Bearer token from Authorization header.
 
         Returns None if auth is OK, or a 401 web.Response on failure.
-        If no API key is configured and no Telegram bot token is set, all requests are allowed (local-only use).
+        If no API key is configured, all requests are allowed (only when API
+        server is local).
         """
-        # Try Bearer token first
+        if not self._api_key:
+            return None  # No key configured — allow all (local-only use)
+
         auth_header = request.headers.get("Authorization", "")
         if auth_header.startswith("Bearer "):
             token = auth_header[7:].strip()
-            if self._api_key and hmac.compare_digest(token, self._api_key):
-                return None  # Bearer auth OK
+            if hmac.compare_digest(token, self._api_key):
+                return None  # Auth OK
 
-        # Try Telegram initData
-        init_data = request.headers.get("X-Telegram-Init-Data", "")
-        if init_data:
-            if self._validate_telegram_init_data(init_data):
-                return None  # Telegram auth OK
-
-        # No auth configured at all — allow (local-only use)
-        if not self._api_key and not os.getenv("TELEGRAM_BOT_TOKEN"):
-            return None
-
+        logger.warning(
+            "API server rejected invalid API key: %s",
+            self._request_audit_log_suffix(request),
+        )
         return web.json_response(
             {"error": {"message": "Invalid API key", "type": "invalid_request_error", "code": "invalid_api_key"}},
             status=401,
         )
-
-    def _validate_telegram_init_data(self, init_data: str) -> bool:
-        """
-        Validate Telegram Mini App initData using HMAC-SHA256 (primary) or Ed25519 (fallback).
-
-        Telegram signs initData with HMAC-SHA256 using the bot token as the secret.
-        The signature is in the 'hash' parameter of the query string.
-        """
-        bot_token = os.getenv("TELEGRAM_BOT_TOKEN", "")
-        if not bot_token:
-            return False
-
-        try:
-            # Parse the query string
-            params = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True))
-            received_hash = params.pop("hash", None)
-            if not received_hash:
-                return False
-
-            # Build the data-check-string: sorted key=value pairs joined by \n
-            data_check_string = "\n".join(
-                f"{k}={v}" for k, v in sorted(params.items())
-            )
-
-            # HMAC-SHA256: secret_key = HMAC-SHA256("WebAppData", bot_token)
-            secret_key = hashlib.sha256(b"WebAppData" + bot_token.encode()).digest()
-            computed_hash = hashlib.sha256(secret_key + data_check_string.encode()).hexdigest()
-
-            if hmac.compare_digest(computed_hash, received_hash):
-                # Optionally check auth_date freshness (within 24 hours)
-                auth_date = params.get("auth_date", "0")
-                try:
-                    if time.time() - int(auth_date) > 86400:
-                        logger.warning("[api_server] Telegram initData expired (>24h)")
-                        return False
-                except (ValueError, TypeError):
-                    pass
-
-                # Optionally check user ID matches allowed users
-                allowed_users = os.getenv("TELEGRAM_ALLOWED_USERS", "")
-                if allowed_users:
-                    user_data = params.get("user", "")
-                    if user_data:
-                        try:
-                            user = json.loads(user_data)
-                            user_id = str(user.get("id", ""))
-                            allowed = [u.strip() for u in allowed_users.split(",")]
-                            if user_id not in allowed:
-                                logger.warning("[api_server] Telegram user %s not in allowed list", user_id)
-                                return False
-                        except (json.JSONDecodeError, Exception):
-                            pass
-
-                return True
-
-            logger.warning("[api_server] Telegram initData HMAC mismatch")
-            return False
-
-        except Exception as e:
-            logger.warning("[api_server] Telegram initData validation failed: %s", e)
-            return False
 
     # ------------------------------------------------------------------
     # Session header helpers
@@ -978,210 +1024,6 @@ class APIServerAdapter(BasePlatformAdapter):
             "pid": os.getpid(),
         })
 
-    async def _handle_model_info(self, request: "web.Request") -> "web.Response":
-        """GET /api/model — active model info for the mini app."""
-        auth_err = self._check_auth(request)
-        if auth_err:
-            return auth_err
-
-        try:
-            # Read current config to get active model
-            try:
-                from hermes_cli.config import load_cli_config
-                config = load_cli_config()
-                model = config.get("model", "unknown")
-                provider = config.get("provider", "unknown")
-            except Exception:
-                model = "unknown"
-                provider = "unknown"
-
-            return web.json_response({
-                "model": model,
-                "provider": provider,
-                "platform": "hermes-agent",
-            })
-        except Exception as e:
-            return web.json_response({"error": str(e)}, status=500)
-
-    async def _handle_processes(self, request: "web.Request") -> "web.Response":
-        """GET /api/processes — system process list for the mini app status tab."""
-        auth_err = self._check_auth(request)
-        if auth_err:
-            return auth_err
-
-        try:
-            # Get system info
-            load_avg = os.getloadavg() if hasattr(os, "getloadavg") else (0, 0, 0)
-
-            # CPU/memory/disk from psutil or fallback
-            try:
-                import psutil
-                cpu_percent = psutil.cpu_percent(interval=0.1)
-                mem = psutil.virtual_memory()
-                disk = psutil.disk_usage("/")
-                uptime_seconds = int(time.time() - psutil.boot_time())
-            except ImportError:
-                cpu_percent = 0
-                mem_total = mem_avail = 0
-                try:
-                    mem_info = subprocess.run(["free", "-b"], capture_output=True, text=True, timeout=5)
-                    lines = mem_info.stdout.strip().split("\n")
-                    if len(lines) >= 2:
-                        parts = lines[1].split()
-                        mem_total = int(parts[1]) if len(parts) > 1 else 0
-                        mem_avail = int(parts[6]) if len(parts) > 6 else int(parts[3]) if len(parts) > 3 else 0
-                except Exception:
-                    mem_total = mem_avail = 0
-
-                class _FakeMem:
-                    total = mem_total
-                    available = mem_avail
-                    percent = round((1 - mem_avail / mem_total) * 100, 1) if mem_total else 0
-                mem = _FakeMem()
-
-                try:
-                    disk_info = subprocess.run(["df", "-B1", "/"], capture_output=True, text=True, timeout=5)
-                    lines = disk_info.stdout.strip().split("\n")
-                    if len(lines) >= 2:
-                        parts = lines[1].split()
-                        disk_total = int(parts[1]) if len(parts) > 1 else 0
-                        disk_used = int(parts[2]) if len(parts) > 2 else 0
-                except Exception:
-                    disk_total = disk_used = 0
-
-                class _FakeDisk:
-                    total = disk_total
-                    used = disk_used
-                    percent = round(disk_used / disk_total * 100, 1) if disk_total else 0
-                disk = _FakeDisk()
-
-                try:
-                    uptime_seconds = int(float(open("/proc/uptime").read().split()[0]))
-                except Exception:
-                    uptime_seconds = 0
-
-            return web.json_response({
-                "cpu_percent": round(load_avg[0] * 100 / max(os.cpu_count() or 1, 1), 1),
-                "load_avg": list(load_avg),
-                "memory": {
-                    "total": getattr(mem, "total", 0),
-                    "available": getattr(mem, "available", 0),
-                    "percent": getattr(mem, "percent", 0),
-                },
-                "disk": {
-                    "total": getattr(disk, "total", 0),
-                    "used": getattr(disk, "used", 0),
-                    "percent": getattr(disk, "percent", 0),
-                },
-                "uptime_seconds": uptime_seconds,
-                "platform": platform.system(),
-                "hostname": platform.node(),
-            })
-        except Exception as e:
-            return web.json_response({"error": str(e)}, status=500)
-
-    async def _handle_list_commands(self, request: "web.Request") -> "web.Response":
-        """GET /api/commands — list available slash commands."""
-        auth_err = self._check_auth(request)
-        if auth_err:
-            return auth_err
-
-        try:
-            from hermes_cli.commands import COMMAND_REGISTRY
-            commands = []
-            for cmd in COMMAND_REGISTRY:
-                commands.append({
-                    "name": cmd.name,
-                    "description": cmd.description,
-                    "category": cmd.category,
-                    "aliases": list(cmd.aliases) if cmd.aliases else [],
-                    "args_hint": cmd.args_hint or "",
-                })
-            return web.json_response({"commands": commands})
-        except Exception as e:
-            return web.json_response({"error": str(e)}, status=500)
-
-    async def _handle_execute_command(self, request: "web.Request") -> "web.Response":
-        """POST /api/command — execute a slash command."""
-        auth_err = self._check_auth(request)
-        if auth_err:
-            return auth_err
-
-        try:
-            body = await request.json()
-        except Exception:
-            return web.json_response({"error": "Invalid JSON"}, status=400)
-
-        command = body.get("command", "").strip()
-        if not command:
-            return web.json_response({"error": "Missing 'command' field"}, status=400)
-
-        # Ensure it starts with /
-        if not command.startswith("/"):
-            command = "/" + command
-
-        try:
-            from hermes_cli.commands import resolve_command
-            canonical = resolve_command(command.split()[0])
-            if not canonical:
-                return web.json_response({"error": f"Unknown command: {command}"}, status=404)
-
-            # Return the resolved command info for the gateway to handle
-            return web.json_response({
-                "ok": True,
-                "command": canonical,
-                "original": command,
-                "message": f"Command '/{canonical}' resolved. Execute via the gateway CLI or Telegram.",
-            })
-        except Exception as e:
-            return web.json_response({"error": str(e)}, status=500)
-
-    async def _handle_debug(self, request: "web.Request") -> "web.Response":
-        """GET /api/debug — debug info for the mini app."""
-        auth_err = self._check_auth(request)
-        if auth_err:
-            return auth_err
-
-        try:
-            return web.json_response({
-                "version": "hermes-agent",
-                "python": platform.python_version(),
-                "platform": platform.system(),
-                "uptime": time.time(),
-                "endpoints": [
-                    "/health", "/v1/models", "/v1/chat/completions",
-                    "/api/model", "/api/processes", "/api/jobs",
-                    "/api/commands", "/api/command", "/api/debug",
-                ],
-            })
-        except Exception as e:
-            return web.json_response({"error": str(e)}, status=500)
-
-    async def _handle_miniapp(self, request: "web.Request") -> "web.Response":
-        """GET /miniapp/index.html — serve the Telegram Mini App."""
-        try:
-            from hermes_constants import get_hermes_home
-            miniapp_path = get_hermes_home() / "miniapp" / "index.html"
-        except Exception:
-            miniapp_path = Path.home() / ".hermes" / "miniapp" / "index.html"
-
-        if not miniapp_path.exists():
-            return web.Response(status=404, text="Mini App not installed. See: https://github.com/clawvader-tech/hermes-telegram-miniapp")
-
-        content = miniapp_path.read_text(encoding="utf-8")
-        return web.Response(
-            body=content.encode("utf-8"),
-            content_type="text/html",
-            headers={
-                "Cache-Control": "no-cache, no-store, must-revalidate",
-                "X-Content-Type-Options": "nosniff",
-            },
-        )
-
-    async def _handle_miniapp_root(self, request: "web.Request") -> "web.Response":
-        """GET /miniapp — redirect to /miniapp/index.html."""
-        raise web.HTTPFound("/miniapp/index.html")
-
     async def _handle_models(self, request: "web.Request") -> "web.Response":
         """GET /v1/models — return hermes-agent as an available model."""
         auth_err = self._check_auth(request)
@@ -1281,7 +1123,7 @@ class APIServerAdapter(BasePlatformAdapter):
                 status=400,
             )
 
-        stream = body.get("stream", False)
+        stream = _coerce_request_bool(body.get("stream"), default=False)
 
         # Extract system message (becomes ephemeral system prompt layered ON TOP of core)
         system_prompt = None
@@ -2358,7 +2200,7 @@ class APIServerAdapter(BasePlatformAdapter):
         instructions = body.get("instructions")
         previous_response_id = body.get("previous_response_id")
         conversation = body.get("conversation")
-        store = body.get("store", True)
+        store = _coerce_request_bool(body.get("store"), default=True)
 
         # conversation and previous_response_id are mutually exclusive
         if conversation and previous_response_id:
@@ -2441,7 +2283,7 @@ class APIServerAdapter(BasePlatformAdapter):
         # groups the entire conversation under one session entry.
         session_id = stored_session_id or str(uuid.uuid4())
 
-        stream = bool(body.get("stream", False))
+        stream = _coerce_request_bool(body.get("stream"), default=False)
         if stream:
             # Streaming branch — emit OpenAI Responses SSE events as the
             # agent runs so frontends can render text deltas and tool
@@ -2668,6 +2510,11 @@ class APIServerAdapter(BasePlatformAdapter):
         """Validate and extract job_id. Returns (job_id, error_response)."""
         job_id = request.match_info["job_id"]
         if not self._JOB_ID_RE.fullmatch(job_id):
+            logger.warning(
+                "Cron jobs API rejected invalid job_id %r: %s",
+                job_id,
+                self._request_audit_log_suffix(request),
+            )
             return job_id, web.json_response(
                 {"error": "Invalid job ID format"}, status=400,
             )
@@ -2725,6 +2572,7 @@ class APIServerAdapter(BasePlatformAdapter):
                 "schedule": schedule,
                 "name": name,
                 "deliver": deliver,
+                "origin": self._cron_origin_from_request(request),
             }
             if skills:
                 kwargs["skills"] = skills
@@ -3391,46 +3239,11 @@ class APIServerAdapter(BasePlatformAdapter):
         response_headers = (
             {"X-Hermes-Session-Key": gateway_session_key} if gateway_session_key else {}
         )
-        stream = body.get("stream", False)
-        if stream:
-            # Stream SSE directly from the POST response (app expects this).
-            # Preserve the v0.13 session-key header for clients that bind UI
-            # state to the gateway session.
-            response = web.StreamResponse(
-                status=200,
-                headers={
-                    "Content-Type": "text/event-stream",
-                    "Cache-Control": "no-cache",
-                    "X-Accel-Buffering": "no",
-                    **response_headers,
-                },
-            )
-            await response.prepare(request)
-            try:
-                while True:
-                    try:
-                        event = await asyncio.wait_for(q.get(), timeout=30.0)
-                    except asyncio.TimeoutError:
-                        await response.write(b": keepalive\n\n")
-                        continue
-                    if event is None:
-                        await response.write(b": stream closed\n\n")
-                        break
-                    payload = f"data: {json.dumps(event)}\n\n"
-                    await response.write(payload.encode())
-            except Exception as exc:
-                logger.debug("[api_server] SSE stream error for run %s: %s", run_id, exc)
-            finally:
-                self._run_streams.pop(run_id, None)
-                self._run_streams_created.pop(run_id, None)
-            return response
-
         return web.json_response(
             {"run_id": run_id, "status": "started"},
             status=202,
             headers=response_headers,
         )
-
 
     async def _handle_get_run(self, request: "web.Request") -> "web.Response":
         """GET /v1/runs/{run_id} — return pollable run status for external UIs."""
@@ -3539,7 +3352,10 @@ class APIServerAdapter(BasePlatformAdapter):
                 status=409,
             )
 
-        resolve_all = bool(body.get("all") or body.get("resolve_all"))
+        resolve_all = (
+            _coerce_request_bool(body.get("all"), default=False)
+            or _coerce_request_bool(body.get("resolve_all"), default=False)
+        )
         try:
             from tools.approval import resolve_gateway_approval
 
@@ -3689,15 +3505,6 @@ class APIServerAdapter(BasePlatformAdapter):
             self._app.router.add_post("/api/jobs/{job_id}/pause", self._handle_pause_job)
             self._app.router.add_post("/api/jobs/{job_id}/resume", self._handle_resume_job)
             self._app.router.add_post("/api/jobs/{job_id}/run", self._handle_run_job)
-            # Mini App API endpoints
-            self._app.router.add_get("/api/model", self._handle_model_info)
-            self._app.router.add_get("/api/processes", self._handle_processes)
-            self._app.router.add_get("/api/commands", self._handle_list_commands)
-            self._app.router.add_post("/api/command", self._handle_execute_command)
-            self._app.router.add_get("/api/debug", self._handle_debug)
-            # Mini App static file serving
-            self._app.router.add_get("/miniapp/index.html", self._handle_miniapp)
-            self._app.router.add_get("/miniapp", self._handle_miniapp_root)
             # Structured event streaming
             self._app.router.add_post("/v1/runs", self._handle_runs)
             self._app.router.add_get("/v1/runs/{run_id}", self._handle_get_run)
