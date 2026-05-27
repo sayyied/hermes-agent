@@ -763,21 +763,29 @@ def load_gateway_config() -> GatewayConfig:
                     "pair",
                 )
 
-            # Merge platforms section from config.yaml into gw_data so that
+            # Merge platform sections from config.yaml into gw_data so that
             # nested keys like platforms.webhook.extra.routes are loaded.
-            yaml_platforms = yaml_cfg.get("platforms")
+            #
+            # Historically Hermes accepted top-level ``platforms:``.  Current
+            # user-facing docs also show ``gateway.platforms:``.  Support both
+            # shapes with top-level ``platforms`` taking precedence when both
+            # are present, matching the general rule that direct config.yaml
+            # keys override nested gateway defaults.
             platforms_data = gw_data.setdefault("platforms", {})
             if not isinstance(platforms_data, dict):
                 platforms_data = {}
                 gw_data["platforms"] = platforms_data
-            if isinstance(yaml_platforms, dict):
+
+            def _merge_yaml_platforms(yaml_platforms: Any) -> None:
+                if not isinstance(yaml_platforms, dict):
+                    return
                 for plat_name, plat_block in yaml_platforms.items():
                     if not isinstance(plat_block, dict):
                         continue
                     existing = platforms_data.get(plat_name, {})
                     if not isinstance(existing, dict):
                         existing = {}
-                    # Deep-merge extra dicts so gateway.json defaults survive
+                    # Deep-merge extra dicts so gateway.json/defaults survive.
                     merged_extra = {**existing.get("extra", {}), **plat_block.get("extra", {})}
                     if plat_name == Platform.SLACK.value and "enabled" in plat_block:
                         merged_extra["_enabled_explicit"] = True
@@ -785,7 +793,12 @@ def load_gateway_config() -> GatewayConfig:
                     if merged_extra:
                         merged["extra"] = merged_extra
                     platforms_data[plat_name] = merged
-                gw_data["platforms"] = platforms_data
+
+            nested_gateway_cfg = yaml_cfg.get("gateway")
+            if isinstance(nested_gateway_cfg, dict):
+                _merge_yaml_platforms(nested_gateway_cfg.get("platforms"))
+            _merge_yaml_platforms(yaml_cfg.get("platforms"))
+            gw_data["platforms"] = platforms_data
             # Iterate built-in platforms plus any registered plugin platforms
             # so plugin authors get the same shared-key bridging (#24836).
             try:

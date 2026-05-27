@@ -571,6 +571,41 @@ class TestLoadGatewayConfig:
             == "https://custom-proxy.example.com/bot"
         )
 
+    def test_loads_nested_gateway_platforms_telegram_bot_to_bot_extra(self, tmp_path, monkeypatch):
+        hermes_home = tmp_path / ".hermes"
+        hermes_home.mkdir()
+        config_path = hermes_home / "config.yaml"
+        config_path.write_text(
+            "gateway:\n"
+            "  platforms:\n"
+            "    telegram:\n"
+            "      enabled: true\n"
+            "      extra:\n"
+            "        bot_to_bot:\n"
+            "          enabled: true\n"
+            "          profile_key: ada\n"
+            "          trusted_bots:\n"
+            "            sayeeda:\n"
+            "              username: '@sayy_herm_bot'\n"
+            "platforms:\n"
+            "  telegram:\n"
+            "    extra:\n"
+            "      require_mention: false\n",
+            encoding="utf-8",
+        )
+
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+
+        config = load_gateway_config()
+        telegram = config.platforms[Platform.TELEGRAM]
+
+        assert telegram.enabled is True
+        assert telegram.extra["require_mention"] is False
+        assert telegram.extra["bot_to_bot"]["enabled"] is True
+        assert telegram.extra["bot_to_bot"]["profile_key"] == "ada"
+        assert telegram.extra["bot_to_bot"]["trusted_bots"]["sayeeda"]["username"] == "@sayy_herm_bot"
+
     def test_bridges_notice_delivery_from_config_yaml(self, tmp_path, monkeypatch):
         hermes_home = tmp_path / ".hermes"
         hermes_home.mkdir()
