@@ -20,6 +20,7 @@ from agent.redact import redact_sensitive_text
 logger = logging.getLogger(__name__)
 
 _TELEGRAM_TOPIC_TARGET_RE = re.compile(r"^\s*(-?\d+)(?::(\d+))?\s*$")
+_TELEGRAM_USERNAME_TARGET_RE = re.compile(r"^\s*(@[A-Za-z][A-Za-z0-9_]{4,31})\s*$")
 _FEISHU_TARGET_RE = re.compile(r"^\s*((?:oc|ou|on|chat|open)_[-A-Za-z0-9]+)(?::([-A-Za-z0-9_]+))?\s*$")
 # Slack conversation IDs: C (public channel), G (private/group channel), D (DM).
 # Must be uppercase alphanumeric, 9+ chars. User IDs (U...) and workspace IDs
@@ -343,6 +344,9 @@ def _handle_send(args):
 def _parse_target_ref(platform_name: str, target_ref: str):
     """Parse a tool target into chat_id/thread_id and whether it is explicit."""
     if platform_name == "telegram":
+        match = _TELEGRAM_USERNAME_TARGET_RE.fullmatch(target_ref)
+        if match:
+            return match.group(1), None, True
         match = _TELEGRAM_TOPIC_TARGET_RE.fullmatch(target_ref)
         if match:
             return match.group(1), match.group(2), True
@@ -864,10 +868,11 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
                 bot = Bot(token=token)
         else:
             bot = Bot(token=token)
-        int_chat_id = int(chat_id)
+        is_username_dm = isinstance(chat_id, str) and chat_id.strip().startswith("@")
+        telegram_chat_id = chat_id.strip() if is_username_dm else int(chat_id)
         media_files = media_files or []
         thread_kwargs = {}
-        if thread_id is not None:
+        if thread_id is not None and not is_username_dm:
             # Reuse the gateway adapter's General-topic mapping: in Telegram
             # forum supergroups, the General topic is addressed as
             # message_thread_id="1" on incoming updates, but Bot API
@@ -903,7 +908,7 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
             try:
                 last_msg = await _send_telegram_message_with_retry(
                     bot,
-                    chat_id=int_chat_id, text=formatted,
+                    chat_id=telegram_chat_id, text=formatted,
                     parse_mode=send_parse_mode, **text_kwargs
                 )
             except Exception as md_error:
@@ -918,7 +923,7 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
                     text_kwargs.pop("message_thread_id", None)
                     last_msg = await _send_telegram_message_with_retry(
                         bot,
-                        chat_id=int_chat_id, text=formatted,
+                        chat_id=telegram_chat_id, text=formatted,
                         parse_mode=send_parse_mode, **text_kwargs
                     )
                 elif "parse" in str(md_error).lower() or "markdown" in str(md_error).lower() or "html" in str(md_error).lower():
@@ -937,7 +942,7 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
                         plain = message
                     last_msg = await _send_telegram_message_with_retry(
                         bot,
-                        chat_id=int_chat_id, text=plain,
+                        chat_id=telegram_chat_id, text=plain,
                         parse_mode=None, **text_kwargs
                     )
                 else:
@@ -957,23 +962,23 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
                     try:
                         if ext in _IMAGE_EXTS and not force_document:
                             last_msg = await bot.send_photo(
-                                chat_id=int_chat_id, photo=f, **media_kwargs
+                                chat_id=telegram_chat_id, photo=f, **media_kwargs
                             )
                         elif ext in _VIDEO_EXTS:
                             last_msg = await bot.send_video(
-                                chat_id=int_chat_id, video=f, **media_kwargs
+                                chat_id=telegram_chat_id, video=f, **media_kwargs
                             )
                         elif ext in _VOICE_EXTS and is_voice:
                             last_msg = await bot.send_voice(
-                                chat_id=int_chat_id, voice=f, **media_kwargs
+                                chat_id=telegram_chat_id, voice=f, **media_kwargs
                             )
                         elif ext in _TELEGRAM_SEND_AUDIO_EXTS:
                             last_msg = await bot.send_audio(
-                                chat_id=int_chat_id, audio=f, **media_kwargs
+                                chat_id=telegram_chat_id, audio=f, **media_kwargs
                             )
                         else:
                             last_msg = await bot.send_document(
-                                chat_id=int_chat_id, document=f, **media_kwargs
+                                chat_id=telegram_chat_id, document=f, **media_kwargs
                             )
                     except Exception as media_err:
                         if _is_telegram_thread_not_found(media_err) and media_kwargs.get("message_thread_id"):
@@ -988,23 +993,23 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
                             media_kwargs.pop("message_thread_id", None)
                             if ext in _IMAGE_EXTS and not force_document:
                                 last_msg = await bot.send_photo(
-                                    chat_id=int_chat_id, photo=f, **media_kwargs
+                                    chat_id=telegram_chat_id, photo=f, **media_kwargs
                                 )
                             elif ext in _VIDEO_EXTS:
                                 last_msg = await bot.send_video(
-                                    chat_id=int_chat_id, video=f, **media_kwargs
+                                    chat_id=telegram_chat_id, video=f, **media_kwargs
                                 )
                             elif ext in _VOICE_EXTS and is_voice:
                                 last_msg = await bot.send_voice(
-                                    chat_id=int_chat_id, voice=f, **media_kwargs
+                                    chat_id=telegram_chat_id, voice=f, **media_kwargs
                                 )
                             elif ext in _TELEGRAM_SEND_AUDIO_EXTS:
                                 last_msg = await bot.send_audio(
-                                    chat_id=int_chat_id, audio=f, **media_kwargs
+                                    chat_id=telegram_chat_id, audio=f, **media_kwargs
                                 )
                             else:
                                 last_msg = await bot.send_document(
-                                    chat_id=int_chat_id, document=f, **media_kwargs
+                                    chat_id=telegram_chat_id, document=f, **media_kwargs
                                 )
                         else:
                             raise

@@ -16,11 +16,35 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import types
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _restore_telegram_adapter_import():
+    original_modules = {
+        name: module
+        for name, module in sys.modules.items()
+        if name == "telegram" or name.startswith("telegram.") or name == "gateway.platforms.telegram"
+    }
+    parent = sys.modules.get("gateway.platforms")
+    original_parent_attr = getattr(parent, "telegram", None) if parent is not None else None
+    had_parent_attr = bool(parent is not None and hasattr(parent, "telegram"))
+    yield
+    for name in list(sys.modules):
+        if name == "telegram" or name.startswith("telegram.") or name == "gateway.platforms.telegram":
+            sys.modules.pop(name, None)
+    sys.modules.update(original_modules)
+    parent = sys.modules.get("gateway.platforms")
+    if parent is not None:
+        if had_parent_attr:
+            setattr(parent, "telegram", original_parent_attr)
+        elif hasattr(parent, "telegram"):
+            delattr(parent, "telegram")
 
 
 def _install_telegram_mock_with_request(
@@ -35,19 +59,45 @@ def _install_telegram_mock_with_request(
     provides the ``telegram.request`` submodule that the proxy branch needs.
     """
     parse_mode = SimpleNamespace(MARKDOWN_V2="MarkdownV2", HTML="HTML")
-    constants_mod = SimpleNamespace(ParseMode=parse_mode)
+    constants_mod = SimpleNamespace(
+        ParseMode=parse_mode,
+        ChatType=SimpleNamespace(GROUP="group", SUPERGROUP="supergroup", CHANNEL="channel", PRIVATE="private"),
+    )
     request_mod = SimpleNamespace(HTTPXRequest=httpx_request_factory)
     # MessageEntity needed by #27865 mention-detection path.
     _MessageEntity = lambda **_kw: SimpleNamespace(**_kw)
     telegram_mod = SimpleNamespace(
         Bot=bot_factory,
+        Update=object,
+        Message=object,
         MessageEntity=_MessageEntity,
+        InlineKeyboardButton=object,
+        InlineKeyboardMarkup=object,
+        LinkPreviewOptions=object,
         constants=constants_mod,
         request=request_mod,
     )
+    ext_mod = SimpleNamespace(
+        Application=object,
+        CommandHandler=object,
+        CallbackQueryHandler=object,
+        MessageHandler=object,
+        ContextTypes=SimpleNamespace(DEFAULT_TYPE=object),
+        filters=object,
+    )
+    adapter_mod = types.ModuleType("gateway.platforms.telegram")
+
+    class _FakeTelegramAdapter:
+        def format_message(self, message):
+            return message
+
+    setattr(adapter_mod, "TelegramAdapter", _FakeTelegramAdapter)
+    setattr(adapter_mod, "_strip_mdv2", lambda text: text)
     monkeypatch.setitem(sys.modules, "telegram", telegram_mod)
     monkeypatch.setitem(sys.modules, "telegram.constants", constants_mod)
     monkeypatch.setitem(sys.modules, "telegram.request", request_mod)
+    monkeypatch.setitem(sys.modules, "telegram.ext", ext_mod)
+    monkeypatch.setitem(sys.modules, "gateway.platforms.telegram", adapter_mod)
 
 
 def _make_bot() -> MagicMock:

@@ -616,6 +616,7 @@ const sidebars: SidebarsConfig = {
       items: [
         'user-guide/messaging/index',
         'user-guide/messaging/telegram',
+        'user-guide/messaging/telegram-bot-to-bot',
         'user-guide/messaging/discord',
         'user-guide/messaging/slack',
         'user-guide/messaging/whatsapp',

@@ -88,6 +88,8 @@ class SessionSource:
     user_id_alt: Optional[str] = None  # Platform-specific stable alt ID (Signal UUID, Feishu union_id)
     chat_id_alt: Optional[str] = None  # Signal group internal ID
     is_bot: bool = False  # True when the message author is a bot/webhook (Discord)
+    bot_username: Optional[str] = None  # Platform bot username when is_bot=True
+    bot_id: Optional[str] = None  # Platform bot id when is_bot=True
     guild_id: Optional[str] = None  # Discord guild / Slack workspace / Matrix server scope
     parent_chat_id: Optional[str] = None  # Parent channel when chat_id refers to a thread
     message_id: Optional[str] = None  # ID of the triggering message (for pin/reply/react)
@@ -128,6 +130,12 @@ class SessionSource:
             d["user_id_alt"] = self.user_id_alt
         if self.chat_id_alt:
             d["chat_id_alt"] = self.chat_id_alt
+        if self.is_bot:
+            d["is_bot"] = True
+        if self.bot_username:
+            d["bot_username"] = self.bot_username
+        if self.bot_id:
+            d["bot_id"] = self.bot_id
         if self.guild_id:
             d["guild_id"] = self.guild_id
         if self.parent_chat_id:
@@ -149,6 +157,9 @@ class SessionSource:
             chat_topic=data.get("chat_topic"),
             user_id_alt=data.get("user_id_alt"),
             chat_id_alt=data.get("chat_id_alt"),
+            is_bot=bool(data.get("is_bot", False)),
+            bot_username=data.get("bot_username"),
+            bot_id=data.get("bot_id"),
             guild_id=data.get("guild_id"),
             parent_chat_id=data.get("parent_chat_id"),
             message_id=data.get("message_id"),

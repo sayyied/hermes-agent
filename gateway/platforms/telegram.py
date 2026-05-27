@@ -479,6 +479,15 @@ class TelegramAdapter(BasePlatformAdapter):
         # Tracks status bubbles owned by this adapter so subsequent calls with the
         # same key edit the same message instead of appending new ones (#30045).
         self._status_message_ids: Dict[tuple, str] = {}
+        try:
+            from gateway.telegram_b2b import BotToBotLoopGuard, BotToBotPolicy
+
+            self._bot_to_bot_policy = BotToBotPolicy.from_extra(self.config.extra)
+            self._bot_to_bot_guard = BotToBotLoopGuard()
+        except Exception:
+            logger.warning("[%s] Failed to initialize Telegram bot-to-bot guard", self.name, exc_info=True)
+            self._bot_to_bot_policy = None
+            self._bot_to_bot_guard = None
 
     def _notification_kwargs(
         self, metadata: Optional[Dict[str, Any]]
@@ -4956,6 +4965,37 @@ class TelegramAdapter(BasePlatformAdapter):
         event = self._apply_telegram_group_observe_attribution(event)
         self._enqueue_text_event(event)
 
+    async def handle_message(self, event: MessageEvent) -> None:
+        """Apply Telegram bot-origin safety policy before agent dispatch."""
+        source = getattr(event, "source", None)
+        if getattr(source, "is_bot", False):
+            policy = getattr(self, "_bot_to_bot_policy", None)
+            guard = getattr(self, "_bot_to_bot_guard", None)
+            if policy is None or guard is None:
+                from gateway.telegram_b2b import BotToBotLoopGuard, BotToBotPolicy
+
+                policy = BotToBotPolicy.from_extra(self.config.extra)
+                guard = BotToBotLoopGuard()
+                self._bot_to_bot_policy = policy
+                self._bot_to_bot_guard = guard
+            decision = guard.evaluate(
+                text=event.text or "",
+                source_username=getattr(source, "bot_username", None),
+                source_bot_id=getattr(source, "bot_id", None),
+                policy=policy,
+            )
+            if not decision.should_dispatch:
+                logger.info(
+                    "[%s] Suppressed Telegram bot-origin message before dispatch: action=%s reason=%s bot=%s",
+                    self.name,
+                    decision.action,
+                    decision.reason,
+                    getattr(source, "bot_username", None) or getattr(source, "bot_id", None),
+                )
+                return
+            setattr(event, "bot_to_bot_envelope", decision.envelope)
+        await super().handle_message(event)
+
     async def _handle_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle incoming command messages."""
         msg = self._effective_update_message(update)
@@ -5645,6 +5685,11 @@ class TelegramAdapter(BasePlatformAdapter):
             chat_type = "group"
         elif telegram_chat_type == "channel":
             chat_type = "channel"
+        elif str(getattr(chat, "id", "")).startswith("-"):
+            # Telegram group/supergroup ids are negative.  This keeps unit-test
+            # fakes or partially imported SDK constants from misclassifying a
+            # group as a DM when ``chat.type`` is unavailable or not string-like.
+            chat_type = "group"
 
         # Resolve Telegram topic name and skill binding.
         # Only preserve message_thread_id when Telegram marks the message as
@@ -5700,6 +5745,16 @@ class TelegramAdapter(BasePlatformAdapter):
                     break
 
         # Build source
+        is_bot_sender = bool(user and getattr(user, "is_bot", False))
+        bot_username = None
+        if is_bot_sender:
+            raw_bot_username = getattr(user, "username", None)
+            if raw_bot_username:
+                bot_username = (
+                    str(raw_bot_username)
+                    if str(raw_bot_username).startswith("@")
+                    else f"@{raw_bot_username}"
+                )
         source = self.build_source(
             chat_id=str(chat.id),
             chat_name=chat.title or (chat.full_name if hasattr(chat, "full_name") else None),
@@ -5720,6 +5775,9 @@ class TelegramAdapter(BasePlatformAdapter):
             ),
             thread_id=thread_id_str,
             chat_topic=chat_topic,
+            is_bot=is_bot_sender,
+            bot_username=bot_username,
+            bot_id=str(getattr(user, "id", "")) if is_bot_sender else None,
             message_id=str(message.message_id),
         )
         
