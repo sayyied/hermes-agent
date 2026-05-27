@@ -73,6 +73,9 @@ gateway:
           max_chain_messages: 8
           max_chain_seconds: 120
           pair_rate_limit_seconds: 5
+          # Optional. Omit for profile-scoped persistent loop state under ~/.hermes/state/.
+          # Set to "" only for isolated tests or deliberate volatile state.
+          state_path: ~/.hermes/state/telegram_b2b_sayeeda.json
           trusted_bots:
             ada:
               username: "@ada_engineering_bot"
@@ -96,6 +99,7 @@ Recommended policy meanings:
 - `max_chain_messages`: maximum number of messages accepted under one root chain id.
 - `max_chain_seconds`: maximum age of a root chain.
 - `pair_rate_limit_seconds`: minimum delay between accepted autonomous turns for the same sender/receiver pair.
+- `state_path`: optional JSON state file for bounded dedupe/root/rate state across restarts. Omit for the default profile-scoped path; set to an empty string only when deliberate volatile state is required.
 - `trusted_bots`: allowlist by stable profile key, Telegram username, and inbound/outbound direction.
 
 ## Envelope format

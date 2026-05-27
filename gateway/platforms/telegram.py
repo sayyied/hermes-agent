@@ -483,7 +483,9 @@ class TelegramAdapter(BasePlatformAdapter):
             from gateway.telegram_b2b import BotToBotLoopGuard, BotToBotPolicy
 
             self._bot_to_bot_policy = BotToBotPolicy.from_extra(self.config.extra)
-            self._bot_to_bot_guard = BotToBotLoopGuard()
+            self._bot_to_bot_guard = BotToBotLoopGuard(
+                state_path=self._bot_to_bot_policy.state_path
+            )
         except Exception:
             logger.warning("[%s] Failed to initialize Telegram bot-to-bot guard", self.name, exc_info=True)
             self._bot_to_bot_policy = None
@@ -4975,7 +4977,7 @@ class TelegramAdapter(BasePlatformAdapter):
                 from gateway.telegram_b2b import BotToBotLoopGuard, BotToBotPolicy
 
                 policy = BotToBotPolicy.from_extra(self.config.extra)
-                guard = BotToBotLoopGuard()
+                guard = BotToBotLoopGuard(state_path=policy.state_path)
                 self._bot_to_bot_policy = policy
                 self._bot_to_bot_guard = guard
             decision = guard.evaluate(
@@ -4995,6 +4997,53 @@ class TelegramAdapter(BasePlatformAdapter):
                 return
             setattr(event, "bot_to_bot_envelope", decision.envelope)
         await super().handle_message(event)
+
+    async def send_bot_to_bot_reply(
+        self,
+        *,
+        inbound_envelope,
+        target_key: str,
+        payload: str,
+    ) -> SendResult:
+        """Send an autonomous Telegram B2B reply through the guarded wrapper."""
+        if not self._bot:
+            return SendResult(success=False, error="Not connected")
+        try:
+            from gateway.telegram_b2b import BotToBotPolicy, build_b2b_reply
+
+            policy = getattr(self, "_bot_to_bot_policy", None) or BotToBotPolicy.from_extra(self.config.extra)
+            guard = getattr(self, "_bot_to_bot_guard", None)
+            if guard is None:
+                from gateway.telegram_b2b import BotToBotLoopGuard
+
+                guard = BotToBotLoopGuard(state_path=policy.state_path)
+                self._bot_to_bot_guard = guard
+            outbound = build_b2b_reply(
+                inbound=inbound_envelope,
+                target_key=target_key,
+                payload=payload,
+                policy=policy,
+            )
+            guard.record_outbound(outbound.envelope, policy)
+            msg = await self._bot.send_message(
+                chat_id=outbound.target_username,
+                text=outbound.text,
+                parse_mode=None,
+                **self._link_preview_kwargs(),
+            )
+            return SendResult(
+                success=True,
+                message_id=str(getattr(msg, "message_id", "")) or None,
+                raw_response={
+                    "target_key": outbound.target_key,
+                    "target_username": outbound.target_username,
+                    "b2b_message_id": outbound.envelope.id,
+                    "b2b_root": outbound.envelope.root,
+                },
+            )
+        except Exception as exc:
+            logger.warning("[%s] Refused Telegram B2B reply: %s", self.name, exc)
+            return SendResult(success=False, error=str(exc), retryable=False)
 
     async def _handle_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle incoming command messages."""

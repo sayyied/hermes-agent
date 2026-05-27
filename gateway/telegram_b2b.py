@@ -1,16 +1,20 @@
-"""Telegram bot-to-bot envelope parsing and loop guards.
+"""Telegram bot-to-bot envelope parsing, loop guards, and safe replies.
 
-This module intentionally implements only the inbound safety gate.  It never
-sends suppression/status messages; a rejected bot-origin message is suppressed
-by returning a non-dispatch decision to the caller.
+This module owns the safe autonomous reply contract. It never sends suppression
+or status messages; rejected bot-origin messages are suppressed by returning a
+non-dispatch decision, and outbound replies must pass the wrapper policy checks.
 """
 
 from __future__ import annotations
 
+import json
 import os
+import tempfile
 import time
+import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Mapping
 
 
@@ -52,6 +56,7 @@ class BotToBotPolicy:
     pair_rate_limit_seconds: float = 5.0
     profile_key: str = "default"
     trusted_bots: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    state_path: str | None = None
 
     @classmethod
     def from_extra(cls, extra: Mapping[str, Any] | None) -> "BotToBotPolicy":
@@ -63,6 +68,20 @@ class BotToBotPolicy:
         trusted = raw.get("trusted_bots", {})
         if not isinstance(trusted, Mapping):
             trusted = {}
+        profile_key = str(
+            raw.get("profile")
+            or raw.get("profile_key")
+            or os.getenv("HERMES_PROFILE")
+            or "default"
+        ).strip().lower()
+        configured_state_path = raw.get("state_path")
+        if configured_state_path is False or configured_state_path == "":
+            state_path = None
+        elif configured_state_path:
+            state_path = str(configured_state_path)
+        else:
+            hermes_home = Path(os.getenv("HERMES_HOME", "~/.hermes")).expanduser()
+            state_path = str(hermes_home / "state" / f"telegram_b2b_{profile_key}.json")
         return cls(
             enabled=_coerce_bool(raw.get("enabled"), False),
             autonomous_replies_enabled=_coerce_bool(
@@ -77,13 +96,9 @@ class BotToBotPolicy:
             pair_rate_limit_seconds=float(
                 _coerce_int(raw.get("pair_rate_limit_seconds"), 5, minimum=0)
             ),
-            profile_key=str(
-                raw.get("profile")
-                or raw.get("profile_key")
-                or os.getenv("HERMES_PROFILE")
-                or "default"
-            ).strip().lower(),
+            profile_key=profile_key,
             trusted_bots=trusted,
+            state_path=state_path,
         )
 
 
@@ -227,15 +242,222 @@ def _parse_iso_utc(value: str) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
-class BotToBotLoopGuard:
-    """In-memory dedupe, lifetime, chain-count, trace, and rate guard."""
 
-    def __init__(self, *, now_fn=None):
-        self._seen_ids: set[str] = set()
+@dataclass(frozen=True)
+class BotToBotOutbound:
+    """Prepared autonomous Telegram bot-to-bot outbound message."""
+
+    target_key: str
+    target_username: str
+    envelope: BotToBotEnvelope
+    text: str
+
+
+def serialize_b2b_envelope(envelope: BotToBotEnvelope, payload: str | None = None) -> str:
+    """Serialize a visible Hermes-B2B v1 envelope plus payload."""
+    body = envelope.payload if payload is None else payload
+    trace = ",".join(envelope.trace)
+    requires_reply = "true" if envelope.requires_reply else "false"
+    created = envelope.created_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    expires = envelope.expires_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return "\n".join(
+        [
+            _HEADER,
+            f"id: {envelope.id}",
+            f"root: {envelope.root}",
+            f"from: {envelope.from_key}",
+            f"to: {envelope.to_key}",
+            f"type: {envelope.type}",
+            f"depth: {envelope.depth}",
+            f"ttl: {envelope.ttl}",
+            f"trace: {trace}",
+            f"requires_reply: {requires_reply}",
+            f"created_at: {created}",
+            f"expires_at: {expires}",
+            "",
+            "Payload:",
+            body.strip(),
+        ]
+    )
+
+
+def find_trusted_outbound_bot(policy: BotToBotPolicy, target_key: str):
+    """Return (key, entry) for an outbound trusted target by key or profile."""
+    normalized_target = str(target_key or "").strip().lower()
+    for key, entry in policy.trusted_bots.items():
+        if not isinstance(entry, Mapping):
+            continue
+        entry_profile = str(entry.get("profile") or key).strip().lower()
+        if normalized_target in {str(key).strip().lower(), entry_profile}:
+            return str(key), entry
+    return None, None
+
+
+def build_b2b_reply(
+    *,
+    inbound: BotToBotEnvelope,
+    target_key: str,
+    payload: str,
+    policy: BotToBotPolicy,
+    now_fn=None,
+    id_fn=None,
+) -> BotToBotOutbound:
+    """Build a policy-checked autonomous reply envelope.
+
+    This is the only supported autonomous reply construction path. It refuses
+    non-replies, exhausted TTL/depth, untrusted outbound targets, and empty or
+    status-like payloads so loop suppression never becomes a visible message.
+    """
+    if not policy.enabled:
+        raise ValueError("bot_to_bot_disabled")
+    if not policy.autonomous_replies_enabled:
+        raise ValueError("autonomous_replies_disabled")
+    if not inbound.requires_reply:
+        raise ValueError("reply_not_requested")
+    if inbound.ttl <= 0:
+        raise ValueError("ttl_exhausted")
+    next_depth = inbound.depth + 1
+    if next_depth > policy.max_depth:
+        raise ValueError("max_depth_exceeded")
+    if policy.profile_key in inbound.trace:
+        raise ValueError("self_in_trace")
+    clean_payload = (payload or "").strip()
+    if not _is_relayable_payload(clean_payload):
+        raise ValueError("empty_or_status_payload")
+
+    trusted_key, trusted_entry = find_trusted_outbound_bot(policy, target_key)
+    if not trusted_entry:
+        raise ValueError("unknown_outbound_bot")
+    if not _coerce_bool(trusted_entry.get("allow_outbound"), False):
+        raise ValueError("trusted_bot_outbound_disallowed")
+    target_username = _normalize_username(trusted_entry.get("username"))
+    if not target_username:
+        raise ValueError("trusted_bot_missing_username")
+
+    now = (now_fn or (lambda: datetime.now(timezone.utc)))()
+    if isinstance(now, (int, float)):
+        now_dt = datetime.fromtimestamp(float(now), tz=timezone.utc)
+    else:
+        now_dt = now.astimezone(timezone.utc)
+    expires_at = min(
+        now_dt + timedelta(seconds=policy.max_chain_seconds),
+        inbound.expires_at,
+    )
+    target_profile = str(trusted_entry.get("profile") or trusted_key).strip().lower()
+    envelope = BotToBotEnvelope(
+        id=str((id_fn or (lambda: uuid.uuid4().hex))()),
+        root=inbound.root,
+        from_key=policy.profile_key,
+        to_key=target_profile,
+        type="reply",
+        depth=next_depth,
+        ttl=inbound.ttl - 1,
+        trace=(*inbound.trace, policy.profile_key),
+        requires_reply=False,
+        created_at=now_dt,
+        expires_at=expires_at,
+        payload=clean_payload,
+    )
+    return BotToBotOutbound(
+        target_key=target_profile,
+        target_username=target_username,
+        envelope=envelope,
+        text=serialize_b2b_envelope(envelope),
+    )
+
+
+def _is_relayable_payload(payload: str) -> bool:
+    if not payload or not payload.strip("\u200b\u200c\u200d\ufeff\ufeff "):
+        return False
+    normalized = " ".join(payload.lower().split())
+    forbidden = {
+        "no response needed",
+        "going silent",
+        "go silent",
+        "silent",
+        "suppressed",
+        "status",
+        "heartbeat",
+        "♥",
+        "❤️",
+    }
+    return normalized not in forbidden
+
+
+class BotToBotLoopGuard:
+    """Bounded dedupe, lifetime, chain-count, trace, and rate guard."""
+
+    def __init__(self, *, now_fn=None, state_path: str | None = None):
+        self._seen_ids: dict[str, float] = {}
         self._root_first_seen: dict[str, float] = {}
         self._root_counts: dict[str, int] = {}
         self._pair_last_seen: dict[tuple[str, str], float] = {}
         self._now_fn = now_fn or time.time
+        self._state_path = Path(state_path).expanduser() if state_path else None
+        self._load_state()
+
+    def _load_state(self) -> None:
+        if not self._state_path or not self._state_path.exists():
+            return
+        try:
+            raw = json.loads(self._state_path.read_text(encoding="utf-8"))
+            self._seen_ids = {str(k): float(v) for k, v in raw.get("seen_ids", {}).items()}
+            self._root_first_seen = {str(k): float(v) for k, v in raw.get("root_first_seen", {}).items()}
+            self._root_counts = {str(k): int(v) for k, v in raw.get("root_counts", {}).items()}
+            self._pair_last_seen = {
+                tuple(str(k).split("\0", 1)): float(v)
+                for k, v in raw.get("pair_last_seen", {}).items()
+                if "\0" in str(k)
+            }
+        except Exception:
+            self._seen_ids = {}
+            self._root_first_seen = {}
+            self._root_counts = {}
+            self._pair_last_seen = {}
+
+    def _save_state(self) -> None:
+        if not self._state_path:
+            return
+        self._state_path.parent.mkdir(parents=True, exist_ok=True)
+        data = {
+            "seen_ids": self._seen_ids,
+            "root_first_seen": self._root_first_seen,
+            "root_counts": self._root_counts,
+            "pair_last_seen": {"\0".join(k): v for k, v in self._pair_last_seen.items()},
+        }
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{self._state_path.name}.",
+            suffix=".tmp",
+            dir=str(self._state_path.parent),
+            text=True,
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, sort_keys=True)
+            os.replace(tmp_name, self._state_path)
+        finally:
+            try:
+                os.unlink(tmp_name)
+            except FileNotFoundError:
+                pass
+
+    def _prune(self, policy: BotToBotPolicy, now: float) -> None:
+        horizon = max(policy.max_chain_seconds * 2, 60)
+        self._seen_ids = {k: v for k, v in self._seen_ids.items() if now - v <= horizon}
+        live_roots = {k for k, v in self._root_first_seen.items() if now - v <= horizon}
+        self._root_first_seen = {k: v for k, v in self._root_first_seen.items() if k in live_roots}
+        self._root_counts = {k: v for k, v in self._root_counts.items() if k in live_roots}
+        self._pair_last_seen = {k: v for k, v in self._pair_last_seen.items() if now - v <= horizon}
+
+    def record_outbound(self, envelope: BotToBotEnvelope, policy: BotToBotPolicy) -> None:
+        """Reserve outbound envelope state before/around sending."""
+        now = self._now_fn()
+        self._prune(policy, now)
+        self._seen_ids[envelope.id] = now
+        self._root_first_seen.setdefault(envelope.root, now)
+        self._root_counts[envelope.root] = self._root_counts.get(envelope.root, 0) + 1
+        self._pair_last_seen[(envelope.from_key, envelope.to_key)] = now
+        self._save_state()
 
     def evaluate(
         self,
@@ -269,9 +491,10 @@ class BotToBotLoopGuard:
             return BotToBotDecision("quarantine", "envelope_sender_mismatch", envelope)
         if envelope.to_key != policy.profile_key:
             return BotToBotDecision("quarantine", "envelope_wrong_recipient", envelope)
+        now = self._now_fn()
+        self._prune(policy, now)
         if envelope.id in self._seen_ids:
             return BotToBotDecision("drop", "duplicate_message_id", envelope)
-        now = self._now_fn()
         now_dt = datetime.fromtimestamp(now, tz=timezone.utc)
         if envelope.expires_at <= now_dt:
             return BotToBotDecision("drop", "expired_message", envelope)
@@ -296,10 +519,11 @@ class BotToBotLoopGuard:
         if pair_last_seen is not None and now - pair_last_seen < policy.pair_rate_limit_seconds:
             return BotToBotDecision("drop", "pair_rate_limited", envelope)
 
-        self._seen_ids.add(envelope.id)
+        self._seen_ids[envelope.id] = now
         self._root_first_seen.setdefault(envelope.root, now)
         self._root_counts[envelope.root] = root_count + 1
         self._pair_last_seen[pair] = now
+        self._save_state()
 
         if not policy.autonomous_replies_enabled:
             return BotToBotDecision("notify_only", "autonomous_replies_disabled", envelope)

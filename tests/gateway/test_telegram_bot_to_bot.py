@@ -9,7 +9,12 @@ from unittest.mock import AsyncMock
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import MessageEvent, MessageType
 from gateway.session import SessionSource
-from gateway.telegram_b2b import BotToBotLoopGuard, BotToBotPolicy, parse_b2b_envelope
+from gateway.telegram_b2b import (
+    BotToBotLoopGuard,
+    BotToBotPolicy,
+    build_b2b_reply,
+    parse_b2b_envelope,
+)
 
 
 def _envelope(
@@ -49,7 +54,7 @@ def _envelope(
     )
 
 
-def _policy(*, autonomous=False, max_depth=3, max_chain_messages=8, pair_rate_limit_seconds=0):
+def _policy(*, autonomous=False, max_depth=3, max_chain_messages=8, pair_rate_limit_seconds=0, state_path=""):
     return BotToBotPolicy.from_extra(
         {
             "bot_to_bot": {
@@ -59,12 +64,23 @@ def _policy(*, autonomous=False, max_depth=3, max_chain_messages=8, pair_rate_li
                 "max_depth": max_depth,
                 "max_chain_messages": max_chain_messages,
                 "pair_rate_limit_seconds": pair_rate_limit_seconds,
+                "state_path": state_path,
                 "trusted_bots": {
                     "ada": {
                         "username": "@ada_engineering_bot",
                         "profile": "ada",
                         "allow_inbound": True,
-                    }
+                    },
+                    "makeda": {
+                        "username": "@makeda_research_bot",
+                        "profile": "makeda",
+                        "allow_outbound": True,
+                    },
+                    "adila": {
+                        "username": "@adila_quality_bot",
+                        "profile": "adila",
+                        "allow_outbound": False,
+                    },
                 },
             }
         }
@@ -269,13 +285,14 @@ def _make_adapter(extra):
     adapter = object.__new__(TelegramAdapter)
     adapter.platform = Platform.TELEGRAM
     adapter.config = PlatformConfig(enabled=True, token="tok", extra=extra)
+    adapter._bot = None
     adapter._message_handler = AsyncMock(return_value="should not send")
     adapter._active_sessions = {}
     adapter._pending_messages = {}
     adapter._busy_session_handler = None
     adapter._pending_text_debounce = {}
     adapter._bot_to_bot_policy = BotToBotPolicy.from_extra(extra)
-    adapter._bot_to_bot_guard = BotToBotLoopGuard()
+    adapter._bot_to_bot_guard = BotToBotLoopGuard(state_path=adapter._bot_to_bot_policy.state_path)
     return adapter
 
 
@@ -328,5 +345,141 @@ def test_telegram_bot_guard_returns_without_dispatch_or_send_for_unknown_bot():
 
         adapter._message_handler.assert_not_awaited()
         adapter._send_with_retry.assert_not_awaited()
+
+    asyncio.run(_run())
+
+
+
+def test_build_b2b_reply_mutates_envelope_and_serializes_contract():
+    inbound = parse_b2b_envelope(
+        _envelope(
+            msg_id="inbound-1",
+            root="root-reply",
+            depth=1,
+            ttl=2,
+            trace="ada",
+            created_at=datetime.fromtimestamp(1000.0, timezone.utc),
+            expires_at=datetime.fromtimestamp(1120.0, timezone.utc),
+        )
+    )
+    outbound = build_b2b_reply(
+        inbound=inbound,
+        target_key="makeda",
+        payload="Please verify the citation.",
+        policy=_policy(autonomous=True, max_depth=3),
+        now_fn=lambda: datetime.fromtimestamp(1010.0, timezone.utc),
+        id_fn=lambda: "reply-1",
+    )
+
+    assert outbound.target_username == "@makeda_research_bot"
+    assert outbound.envelope.id == "reply-1"
+    assert outbound.envelope.root == "root-reply"
+    assert outbound.envelope.from_key == "sayeeda"
+    assert outbound.envelope.to_key == "makeda"
+    assert outbound.envelope.depth == 2
+    assert outbound.envelope.ttl == 1
+    assert outbound.envelope.trace == ("ada", "sayeeda")
+    assert outbound.envelope.requires_reply is False
+    reparsed = parse_b2b_envelope(outbound.text)
+    assert reparsed.payload == "Please verify the citation."
+    assert reparsed.trace == ("ada", "sayeeda")
+
+
+def test_build_b2b_reply_refuses_unsafe_or_untrusted_replies():
+    inbound = parse_b2b_envelope(_envelope(depth=1, ttl=1, trace="ada"))
+
+    cases = [
+        (dict(policy=_policy(autonomous=False), payload="real", target_key="makeda"), "autonomous_replies_disabled"),
+        (dict(policy=_policy(autonomous=True), payload="No response needed", target_key="makeda"), "empty_or_status_payload"),
+        (dict(policy=_policy(autonomous=True), payload="real", target_key="unknown"), "unknown_outbound_bot"),
+        (dict(policy=_policy(autonomous=True), payload="real", target_key="adila"), "trusted_bot_outbound_disallowed"),
+    ]
+    for kwargs, reason in cases:
+        try:
+            build_b2b_reply(inbound=inbound, **kwargs)
+        except ValueError as exc:
+            assert str(exc) == reason
+        else:
+            raise AssertionError(f"expected {reason}")
+
+    no_reply = parse_b2b_envelope(_envelope(requires_reply="false"))
+    try:
+        build_b2b_reply(
+            inbound=no_reply,
+            target_key="makeda",
+            payload="real",
+            policy=_policy(autonomous=True),
+        )
+    except ValueError as exc:
+        assert str(exc) == "reply_not_requested"
+    else:
+        raise AssertionError("expected reply_not_requested")
+
+
+def test_loop_guard_persists_dedupe_state_across_instances(tmp_path):
+    state_path = tmp_path / "b2b-state.json"
+    policy = _policy(autonomous=True, state_path=str(state_path), pair_rate_limit_seconds=0)
+    envelope = _envelope(
+        msg_id="persistent-1",
+        root="persistent-root",
+        created_at=datetime.fromtimestamp(1000.0, timezone.utc),
+        expires_at=datetime.fromtimestamp(1100.0, timezone.utc),
+    )
+
+    first = BotToBotLoopGuard(now_fn=lambda: 1000.0, state_path=str(state_path)).evaluate(
+        text=envelope,
+        source_username="@ada_engineering_bot",
+        source_bot_id="111",
+        policy=policy,
+    )
+    assert first.action == "allow"
+
+    duplicate = BotToBotLoopGuard(now_fn=lambda: 1001.0, state_path=str(state_path)).evaluate(
+        text=envelope,
+        source_username="@ada_engineering_bot",
+        source_bot_id="111",
+        policy=policy,
+    )
+    assert duplicate.reason == "duplicate_message_id"
+
+
+def test_telegram_safe_reply_wrapper_sends_username_dm_without_topic_params():
+    async def _run():
+        extra = {
+            "bot_to_bot": {
+                "enabled": True,
+                "autonomous_replies_enabled": True,
+                "profile": "sayeeda",
+                "state_path": "",
+                "trusted_bots": {
+                    "makeda": {
+                        "username": "@makeda_research_bot",
+                        "profile": "makeda",
+                        "allow_outbound": True,
+                    }
+                },
+            }
+        }
+        adapter = _make_adapter(extra)
+        adapter._bot = SimpleNamespace(
+            send_message=AsyncMock(return_value=SimpleNamespace(message_id=321))
+        )
+        inbound = parse_b2b_envelope(_envelope(from_key="ada", to_key="sayeeda", trace="ada", ttl=2))
+
+        result = await adapter.send_bot_to_bot_reply(
+            inbound_envelope=inbound,
+            target_key="makeda",
+            payload="Verified with citation.",
+        )
+
+        assert result.success is True
+        adapter._bot.send_message.assert_awaited_once()
+        kwargs = adapter._bot.send_message.await_args.kwargs
+        assert kwargs["chat_id"] == "@makeda_research_bot"
+        assert kwargs["parse_mode"] is None
+        assert "message_thread_id" not in kwargs
+        assert "direct_messages_topic_id" not in kwargs
+        assert "Hermes-B2B v1" in kwargs["text"]
+        assert "Payload:\nVerified with citation." in kwargs["text"]
 
     asyncio.run(_run())
