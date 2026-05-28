@@ -17029,8 +17029,20 @@ class GatewayRunner:
                 if _plat_streaming is None
                 else bool(_plat_streaming)
             )
+            _b2b_autonomous_turn = (
+                source.platform == Platform.TELEGRAM
+                and getattr(source, "is_bot", False)
+                and getattr(event, "bot_to_bot_envelope", None) is not None
+            )
+            if _b2b_autonomous_turn:
+                # Autonomous bot-to-bot output must be delivered only by the
+                # guarded reply wrapper after the final response is known.
+                # Streaming/interim commentary would send raw unwrapped text.
+                _streaming_enabled = False
             _want_stream_deltas = _streaming_enabled
-            _want_interim_messages = interim_assistant_messages_enabled
+            _want_interim_messages = (
+                False if _b2b_autonomous_turn else interim_assistant_messages_enabled
+            )
             _want_interim_consumer = _want_interim_messages
             if _want_stream_deltas or _want_interim_consumer:
                 try:

@@ -3275,6 +3275,52 @@ class BasePlatformAdapter(ABC):
 
         await self._drain_pending_after_session_command(session_key, command_guard)
 
+    async def _send_bot_to_bot_reply_if_applicable(self, event: MessageEvent, payload: str) -> bool:
+        """Route autonomous Telegram bot-origin replies through the B2B wrapper.
+
+        Returns True when this event is a Telegram bot-to-bot turn and normal
+        outbound delivery must be suppressed, even if the wrapper refuses the
+        payload.  That fail-closed behavior prevents fallback to raw
+        ``chat_id`` sends, blank/status payloads, or topic-threaded bot DMs.
+        """
+        source = getattr(event, "source", None)
+        if _platform_name(getattr(source, "platform", None)) != "telegram":
+            return False
+        if not getattr(source, "is_bot", False):
+            return False
+
+        inbound_envelope = getattr(event, "bot_to_bot_envelope", None)
+        if inbound_envelope is None:
+            logger.warning(
+                "[%s] Suppressed Telegram bot-origin response without B2B envelope for %s",
+                self.name,
+                getattr(source, "chat_id", "?"),
+            )
+            return True
+
+        sender_key = getattr(inbound_envelope, "from_key", None)
+        if not sender_key:
+            logger.warning("[%s] Suppressed Telegram B2B response with missing sender key", self.name)
+            return True
+
+        send_reply = getattr(self, "send_bot_to_bot_reply", None)
+        if not callable(send_reply):
+            logger.warning("[%s] Suppressed Telegram B2B response: safe reply wrapper unavailable", self.name)
+            return True
+
+        result = await send_reply(
+            inbound_envelope=inbound_envelope,
+            target_key=str(sender_key),
+            payload=payload,
+        )
+        if not getattr(result, "success", False):
+            logger.info(
+                "[%s] Telegram B2B reply not sent: %s",
+                self.name,
+                getattr(result, "error", "refused"),
+            )
+        return True
+
     async def handle_message(self, event: MessageEvent) -> None:
         """
         Process an incoming message.
@@ -3571,6 +3617,8 @@ class BasePlatformAdapter(ABC):
                 response = None
             if not response:
                 logger.debug("[%s] Handler returned empty/None response for %s", self.name, event.source.chat_id)
+            if response and await self._send_bot_to_bot_reply_if_applicable(event, str(response)):
+                response = None
             if response:
                 # Capture [[as_document]] before extract_media strips it, so the
                 # dispatch partition below can route image-extension files

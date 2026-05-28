@@ -4,7 +4,7 @@ import asyncio
 import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import MessageEvent, MessageType
@@ -323,6 +323,48 @@ def test_telegram_event_marks_bot_origin_with_username_and_id():
     assert event.source.bot_id == "111"
 
 
+def test_telegram_bot_guard_dispatches_allowed_envelope_with_metadata():
+    async def _run():
+        extra = {
+            "bot_to_bot": {
+                "enabled": True,
+                "autonomous_replies_enabled": True,
+                "profile": "sayeeda",
+                "state_path": "",
+                "trusted_bots": {
+                    "ada": {
+                        "username": "@ada_engineering_bot",
+                        "profile": "ada",
+                        "allow_inbound": True,
+                    }
+                },
+            }
+        }
+        adapter = _make_adapter(extra)
+        adapter._start_session_processing = MagicMock()
+        event = MessageEvent(
+            text=_envelope(msg_id="allowed-1"),
+            message_type=MessageType.TEXT,
+            source=SessionSource(
+                platform=Platform.TELEGRAM,
+                chat_id="777",
+                user_id="111",
+                is_bot=True,
+                bot_username="@ada_engineering_bot",
+                bot_id="111",
+            ),
+            message_id="99",
+        )
+
+        await adapter.handle_message(event)
+
+        adapter._start_session_processing.assert_called_once()
+        assert event.bot_to_bot_envelope.id == "allowed-1"
+        assert event.bot_to_bot_envelope.from_key == "ada"
+
+    asyncio.run(_run())
+
+
 def test_telegram_bot_guard_returns_without_dispatch_or_send_for_unknown_bot():
     async def _run():
         adapter = _make_adapter({"bot_to_bot": {"enabled": True, "unknown_bot_policy": "drop"}})
@@ -481,5 +523,112 @@ def test_telegram_safe_reply_wrapper_sends_username_dm_without_topic_params():
         assert "direct_messages_topic_id" not in kwargs
         assert "Hermes-B2B v1" in kwargs["text"]
         assert "Payload:\nVerified with citation." in kwargs["text"]
+
+    asyncio.run(_run())
+
+
+def test_autonomous_b2b_response_uses_guarded_wrapper_and_consumes_normal_send():
+    async def _run():
+        adapter = _make_adapter({})
+        adapter._send_with_retry = AsyncMock()
+        adapter.send_bot_to_bot_reply = AsyncMock(return_value=SimpleNamespace(success=True, message_id="321"))
+        inbound = parse_b2b_envelope(_envelope(from_key="ada", to_key="sayeeda", trace="ada", ttl=2))
+        event = MessageEvent(
+            text=_envelope(),
+            message_type=MessageType.TEXT,
+            source=SessionSource(
+                platform=Platform.TELEGRAM,
+                chat_id="777",
+                user_id="111",
+                is_bot=True,
+                bot_username="@ada_engineering_bot",
+                bot_id="111",
+            ),
+            message_id="99",
+        )
+        event.bot_to_bot_envelope = inbound
+
+        consumed = await adapter._send_bot_to_bot_reply_if_applicable(event, "Guarded answer.")
+
+        assert consumed is True
+        adapter.send_bot_to_bot_reply.assert_awaited_once_with(
+            inbound_envelope=inbound,
+            target_key="ada",
+            payload="Guarded answer.",
+        )
+        adapter._send_with_retry.assert_not_awaited()
+
+    asyncio.run(_run())
+
+
+def test_unwrapped_bot_origin_response_is_consumed_without_send():
+    async def _run():
+        adapter = _make_adapter({})
+        adapter._send_with_retry = AsyncMock()
+        adapter.send_bot_to_bot_reply = AsyncMock()
+        event = MessageEvent(
+            text="ordinary bot text",
+            message_type=MessageType.TEXT,
+            source=SessionSource(
+                platform=Platform.TELEGRAM,
+                chat_id="777",
+                user_id="111",
+                is_bot=True,
+                bot_username="@ada_engineering_bot",
+                bot_id="111",
+            ),
+            message_id="99",
+        )
+
+        consumed = await adapter._send_bot_to_bot_reply_if_applicable(event, "raw reply")
+
+        assert consumed is True
+        adapter.send_bot_to_bot_reply.assert_not_awaited()
+        adapter._send_with_retry.assert_not_awaited()
+
+    asyncio.run(_run())
+
+
+def test_invalid_b2b_payload_is_refused_without_raw_fallback():
+    async def _run():
+        extra = {
+            "bot_to_bot": {
+                "enabled": True,
+                "autonomous_replies_enabled": True,
+                "profile": "sayeeda",
+                "state_path": "",
+                "trusted_bots": {
+                    "ada": {
+                        "username": "@ada_engineering_bot",
+                        "profile": "ada",
+                        "allow_outbound": True,
+                    }
+                },
+            }
+        }
+        adapter = _make_adapter(extra)
+        adapter._send_with_retry = AsyncMock()
+        adapter._bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=321)))
+        inbound = parse_b2b_envelope(_envelope(from_key="ada", to_key="sayeeda", trace="ada", ttl=2))
+        event = MessageEvent(
+            text=_envelope(),
+            message_type=MessageType.TEXT,
+            source=SessionSource(
+                platform=Platform.TELEGRAM,
+                chat_id="777",
+                user_id="111",
+                is_bot=True,
+                bot_username="@ada_engineering_bot",
+                bot_id="111",
+            ),
+            message_id="99",
+        )
+        event.bot_to_bot_envelope = inbound
+
+        consumed = await adapter._send_bot_to_bot_reply_if_applicable(event, "No response needed")
+
+        assert consumed is True
+        adapter._bot.send_message.assert_not_awaited()
+        adapter._send_with_retry.assert_not_awaited()
 
     asyncio.run(_run())
