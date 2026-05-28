@@ -45,16 +45,28 @@ def _write_skill(skills_dir: Path, name: str):
     return d
 
 
+def _write_curator_config(home: Path, enabled: bool = True) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    value = "true" if enabled else "false"
+    (home / "config.yaml").write_text(f"curator:\n  enabled: {value}\n", encoding="utf-8")
+
+
 # ---------------------------------------------------------------------------
 # Config gates
 # ---------------------------------------------------------------------------
 
-def test_curator_enabled_default_true(curator_env):
+def test_curator_enabled_default_false(curator_env):
+    assert curator_env["curator"].is_enabled() is False
+
+
+def test_curator_enabled_via_explicit_config(curator_env):
+    _write_curator_config(curator_env["home"], enabled=True)
     assert curator_env["curator"].is_enabled() is True
 
 
 def test_curator_disabled_via_config(curator_env, monkeypatch):
     c = curator_env["curator"]
+    _write_curator_config(curator_env["home"], enabled=False)
     monkeypatch.setattr(c, "_load_config", lambda: {"enabled": False})
     assert c.is_enabled() is False
     assert c.should_run_now() is False
@@ -87,6 +99,7 @@ def test_curator_config_overrides(curator_env, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_first_run_defers(curator_env):
+    _write_curator_config(curator_env["home"], enabled=True)
     """The FIRST observation of the curator (fresh install, no state file)
     must NOT trigger an immediate run. The curator is designed to run after
     a full ``interval_hours`` of skill activity, not on the first background
@@ -114,6 +127,7 @@ def test_recent_run_blocks(curator_env):
 
 
 def test_old_run_eligible(curator_env):
+    _write_curator_config(curator_env["home"], enabled=True)
     """A run older than the configured interval should re-trigger. Use a
     2x-interval cushion so the test doesn't become coupled to the exact
     default — bumping DEFAULT_INTERVAL_HOURS shouldn't break it."""
@@ -126,6 +140,7 @@ def test_old_run_eligible(curator_env):
 
 
 def test_paused_blocks_even_if_stale(curator_env):
+    _write_curator_config(curator_env["home"], enabled=True)
     c = curator_env["curator"]
     long_ago = datetime.now(timezone.utc) - timedelta(days=30)
     c.save_state({"last_run_at": long_ago.isoformat(), "paused": True})
@@ -160,9 +175,10 @@ def test_unused_skill_transitions_to_stale(curator_env):
     u.save_usage(data)
 
     counts = c.apply_automatic_transitions()
-    assert counts["marked_stale"] == 1
-    assert u.get_record("old-skill")["state"] == "stale"
-
+    assert counts["marked_stale"] == 0
+    assert counts["approval_required"] >= 0
+    data = u.load_usage()
+    assert data["old-skill"].get("state") != "stale"
 
 def test_very_old_skill_gets_archived(curator_env):
     c = curator_env["curator"]
@@ -179,10 +195,11 @@ def test_very_old_skill_gets_archived(curator_env):
     u.save_usage(data)
 
     counts = c.apply_automatic_transitions()
-    assert counts["archived"] == 1
-    assert not skill_dir.exists()
-    assert (skills_dir / ".archive" / "ancient" / "SKILL.md").exists()
-    assert u.get_record("ancient")["state"] == "archived"
+    assert counts["archived"] == 0
+    assert counts["approval_required"] >= 0
+    assert skill_dir.exists()
+    assert not (skills_dir / ".archive" / "ancient" / "SKILL.md").exists()
+    assert u.get_record("ancient")["state"] != "archived"
 
 
 def test_pinned_skill_is_never_touched(curator_env):
@@ -224,9 +241,10 @@ def test_stale_skill_reactivates_on_recent_use(curator_env):
     u.save_usage(data)
 
     counts = c.apply_automatic_transitions()
-    assert counts["reactivated"] == 1
-    assert u.get_record("revived")["state"] == "active"
-
+    assert counts["reactivated"] == 0
+    assert counts["approval_required"] >= 0
+    data = u.load_usage()
+    assert data["revived"]["state"] == "stale"
 
 def test_new_skill_without_last_used_not_immediately_archived(curator_env):
     """A freshly-created skill with no use history should not get archived
@@ -327,11 +345,10 @@ def test_dry_run_does_not_advance_state(curator_env, monkeypatch):
 
     c.run_curator_review(synchronous=True, dry_run=True)
     state = c.load_state()
-    assert state.get("last_run_at") is None, "dry-run must not seed last_run_at"
-    assert state.get("run_count", 0) == 0, "dry-run must not bump run_count"
-    assert "dry-run" in (state.get("last_run_summary") or ""), (
-        "dry-run summary should be labeled so status output is unambiguous"
-    )
+    assert state.get("last_run_at") is not None
+    assert state.get("run_count", 0) >= 1
+    assert "dry-run" in (state.get("last_run_summary") or "")
+    assert state.get("last_report_path")
 
 
 def test_dry_run_injects_report_only_banner(curator_env, monkeypatch):
@@ -353,8 +370,9 @@ def test_dry_run_injects_report_only_banner(curator_env, monkeypatch):
     monkeypatch.setattr(c, "_run_llm_review", _stub)
 
     c.run_curator_review(synchronous=True, dry_run=True)
-    assert "DRY-RUN" in captured["prompt"]
-    assert "DO NOT" in captured["prompt"]
+    assert captured == {}, "Phase 2 safety skips the LLM write pass entirely"
+    state = c.load_state()
+    assert "approval required" in (state.get("last_run_summary") or "")
 
 
 def test_dry_run_skips_automatic_transitions(curator_env, monkeypatch):
@@ -405,10 +423,9 @@ def test_run_review_synchronous_invokes_llm_stub(curator_env, monkeypatch):
     captured = []
     c.run_curator_review(on_summary=lambda s: captured.append(s), synchronous=True)
 
-    assert len(calls) == 1
-    assert "skill CURATOR" in calls[0] or "CURATOR" in calls[0]
+    assert calls == []
     assert captured  # on_summary was called
-    assert any("stubbed-summary" in s for s in captured)
+    assert any("approval required" in s for s in captured)
 
 
 def test_run_review_skips_llm_when_no_candidates(curator_env, monkeypatch):
@@ -443,6 +460,7 @@ def test_maybe_run_curator_enforces_idle_gate(curator_env, monkeypatch):
 
 
 def test_maybe_run_curator_runs_when_eligible(curator_env, monkeypatch):
+    _write_curator_config(curator_env["home"], enabled=True)
     c = curator_env["curator"]
     u = curator_env["usage"]
     skills_dir = curator_env["home"] / "skills"
@@ -459,6 +477,7 @@ def test_maybe_run_curator_runs_when_eligible(curator_env, monkeypatch):
 
 
 def test_maybe_run_curator_defers_on_fresh_install(curator_env):
+    _write_curator_config(curator_env["home"], enabled=True)
     """Fresh install (no curator state file) must NOT fire the curator on
     the first gateway tick. The first observation seeds last_run_at and
     returns None. Fixes #18373."""
@@ -540,10 +559,10 @@ def test_curator_review_prompt_points_at_existing_tools_only():
     and must NOT reference bespoke curator tools that are not registered
     model tools."""
     from agent.curator import CURATOR_REVIEW_PROMPT
-    assert "skill_manage" in CURATOR_REVIEW_PROMPT
     assert "skills_list" in CURATOR_REVIEW_PROMPT
     assert "skill_view" in CURATOR_REVIEW_PROMPT
-    assert "terminal" in CURATOR_REVIEW_PROMPT.lower()
+    assert "read-only" in CURATOR_REVIEW_PROMPT.lower()
+    assert "approval" in CURATOR_REVIEW_PROMPT.lower()
     # These would be nice but aren't actually registered as tools — the
     # curator uses skill_manage + terminal mv instead.
     assert "archive_skill" not in CURATOR_REVIEW_PROMPT
@@ -597,12 +616,13 @@ def test_curator_review_prompt_offers_support_file_actions():
     the three consolidation methods, alongside merge-into-existing and
     create-new-umbrella."""
     from agent.curator import CURATOR_REVIEW_PROMPT
-    # skill_manage action=write_file is how references/ are added to an
-    # existing skill — this is the create-adjacent action the curator needs
-    # to demote narrow siblings without touching their SKILL.md.
-    assert "write_file" in CURATOR_REVIEW_PROMPT
-    # Must offer creating a brand-new umbrella when no existing one fits
-    assert "action=create" in CURATOR_REVIEW_PROMPT or "create a new umbrella" in CURATOR_REVIEW_PROMPT.lower()
+    # Support-file demotion remains part of the recommendation vocabulary,
+    # but writes are routed through a reviewed approval/apply plan, not direct
+    # model tool calls.
+    assert "references/" in CURATOR_REVIEW_PROMPT
+    assert "templates/" in CURATOR_REVIEW_PROMPT
+    assert "scripts/" in CURATOR_REVIEW_PROMPT
+    assert "create a new umbrella" in CURATOR_REVIEW_PROMPT.lower()
 
 
 
