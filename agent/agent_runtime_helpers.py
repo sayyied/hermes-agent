@@ -1632,6 +1632,11 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
     if block_message is not None:
         return json.dumps({"error": block_message}, ensure_ascii=False)
 
+    if function_name == "memory" or (agent._memory_manager and agent._memory_manager.has_tool(function_name)):
+        policy_error = _authorize_memory_tool(agent, function_name, function_args, effective_task_id, tool_call_id)
+        if policy_error:
+            return policy_error
+
     if function_name == "todo":
         from tools.todo_tool import todo_tool as _todo_tool
         return _todo_tool(
@@ -1701,6 +1706,53 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
             skip_pre_tool_call_hook=True,
         )
 
+
+
+def _authorize_memory_tool(agent, function_name: str, function_args: dict, effective_task_id: str,
+                           tool_call_id: Optional[str] = None) -> str | None:
+    """Fail closed before memory writes/provider dispatch when central policy denies."""
+    try:
+        from agent.policy import (
+            PolicyAction,
+            PolicyRequest,
+            PolicyResource,
+            PolicySubject,
+            audit_policy_decision,
+            authorize_action,
+            policy_tool_error,
+        )
+
+        target = function_args.get("target") or function_name
+        request = PolicyRequest(
+            subject=PolicySubject(
+                origin="agent",
+                platform=getattr(agent, "platform", None),
+                session_key=getattr(agent, "session_id", None),
+                profile=getattr(agent, "profile", None),
+            ),
+            action=PolicyAction(
+                name=function_name,
+                action_class="sensitive",
+                resource_type="memory",
+                side_effects=("memory_write",),
+            ),
+            resource=PolicyResource(id=str(target), type="memory"),
+            context={
+                "task_id": effective_task_id,
+                "tool_call_id": tool_call_id,
+                "arguments": dict(function_args or {}),
+            },
+            audit_level="normal",
+        )
+        decision = authorize_action(request)
+        audit_ok = audit_policy_decision(request, decision)
+        if not audit_ok:
+            return json.dumps({"error": "⛔ Policy denied agent tool: policy audit failed closed"}, ensure_ascii=False)
+        if not decision.allow:
+            return json.dumps({"error": policy_tool_error(decision)}, ensure_ascii=False)
+        return None
+    except Exception:
+        return json.dumps({"error": "⛔ Policy denied agent tool: policy evaluation failed closed"}, ensure_ascii=False)
 
 
 def repair_tool_call(agent, tool_name: str) -> str | None:
