@@ -134,10 +134,18 @@ def is_paused() -> bool:
 # ---------------------------------------------------------------------------
 
 def _load_config() -> Dict[str, Any]:
-    """Read curator.* config from ~/.hermes/config.yaml. Tolerates missing file."""
+    """Read curator.* config without seeding/mutating HERMES_HOME.
+
+    ``hermes_cli.config.load_config()`` calls ``ensure_hermes_home()``, which can
+    create files such as SOUL.md. Curator audit/dry-run paths are required to be
+    read-only, so parse config.yaml directly here.
+    """
+    path = get_hermes_home() / "config.yaml"
+    if not path.exists():
+        return {}
     try:
-        from hermes_cli.config import load_config
-        cfg = load_config()
+        import yaml  # type: ignore
+        cfg = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except Exception as e:
         logger.debug("Failed to load config for curator: %s", e)
         return {}
@@ -206,6 +214,18 @@ def get_archive_after_days() -> int:
         return int(cfg.get("archive_after_days", DEFAULT_ARCHIVE_AFTER_DAYS))
     except (TypeError, ValueError):
         return DEFAULT_ARCHIVE_AFTER_DAYS
+
+
+def get_prune_builtins() -> bool:
+    """Whether the curator may prune (archive) bundled built-in skills too.
+
+    ON by default. When on, built-ins become curation candidates and are
+    archived after the same inactivity period as agent-created skills, with a
+    suppression list keeping them archived across `hermes update` re-seeds.
+    Hub-installed skills are never pruned regardless of this flag.
+    """
+    cfg = _load_config()
+    return bool(cfg.get("prune_builtins", True))
 
 
 # ---------------------------------------------------------------------------
@@ -456,6 +476,16 @@ def _project_lifecycle(
     stale_cutoff = now - timedelta(days=stale_after_days)
     archive_cutoff = now - timedelta(days=archive_after_days)
     last_activity = _parse_iso(row.get("last_activity_at"))
+    explicit_activity = [
+        _parse_iso(row.get("last_used_at")),
+        _parse_iso(row.get("last_viewed_at")),
+        _parse_iso(row.get("last_patched_at")),
+    ]
+    explicit_activity = [x for x in explicit_activity if x is not None]
+    if explicit_activity:
+        latest_explicit = max(explicit_activity)
+        if last_activity is None or latest_explicit > last_activity:
+            last_activity = latest_explicit
     anchor = last_activity or _parse_iso(row.get("created_at"))
     if anchor is None:
         return {
@@ -890,7 +920,8 @@ def apply_approved_plan(
     if limits.get("allow_terminal"):
         raise ValueError("curator.apply refused: allow_terminal must be false")
 
-    current_plan = generate_dry_run_plan()
+    validation_now = _parse_iso(data.get("generated_at")) if isinstance(data.get("generated_at"), str) else None
+    current_plan = generate_dry_run_plan(now=validation_now)
     currently_proposed = {
         (_action_skill_name(item), item.get("action"))
         for item in (current_plan.get("proposed_actions") or [])
@@ -1337,7 +1368,7 @@ CURATOR_REVIEW_PROMPT = (
     "Never leave archived/demoted instructions pointing at files that were "
     "left behind under the old skill directory. Use the approved curator "
     "archive/apply path for any archive/move actions; do not issue ad-hoc "
-    "terminal moves during read-only planning.\n"
+    "filesystem moves during read-only planning.\n"
     "4. Also flag skills whose NAME is too narrow (contains a PR number, "
     "a feature codename, a specific error string, an 'audit' / "
     "'diagnosis' / 'salvage' session artifact). These almost always "

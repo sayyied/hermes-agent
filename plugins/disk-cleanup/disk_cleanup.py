@@ -81,6 +81,40 @@ def is_safe_path(path: Path) -> bool:
     return False
 
 
+# Never delete these paths or anything below them. They contain durable runtime
+# state, recovery material, or source-controlled/runtime code. Keep this list
+# narrow: ephemeral files inside these trees must be explicitly tracked and
+# deleted by category-specific logic, not by generic empty-dir sweeping.
+_PROTECTED_RELATIVE_SUBTREES = {
+    ("logs",),
+    ("cache",),
+    ("cron",),
+    ("cronjobs",),
+    ("backups",),
+    ("profiles",),
+    ("memories",),
+    ("sessions",),
+    ("skills",),
+    ("plugins",),
+    ("disk-cleanup",),
+    ("optional-skills",),
+    ("hermes-agent",),
+    (".worktrees",),
+}
+
+
+def is_protected_cleanup_path(path: Path) -> bool:
+    """Return True for durable Hermes state that cleanup must not delete."""
+    hermes_home = get_hermes_home()
+    try:
+        rel_parts = path.resolve().relative_to(hermes_home).parts
+    except (ValueError, OSError):
+        return False
+    if not rel_parts:
+        return True
+    return any(rel_parts[: len(prefix)] == prefix for prefix in _PROTECTED_RELATIVE_SUBTREES)
+
+
 # ---------------------------------------------------------------------------
 # Audit log
 # ---------------------------------------------------------------------------
@@ -267,6 +301,11 @@ def quick() -> Dict[str, Any]:
             _log(f"STALE: {p} (removed from tracking)")
             continue
 
+        if is_protected_cleanup_path(p):
+            _log(f"PROTECTED: {p} ({cat})")
+            new_tracked.append(item)
+            continue
+
         age = (now - datetime.fromisoformat(item["timestamp"])).days
 
         should_delete = (
@@ -291,26 +330,17 @@ def quick() -> Dict[str, Any]:
         else:
             new_tracked.append(item)
 
-    # Remove empty dirs under HERMES_HOME (but leave HERMES_HOME itself and
-    # a short list of well-known top-level state dirs alone — a fresh install
-    # has these empty, and deleting them would surprise the user).
+    # Remove empty dirs under HERMES_HOME, but never descend into durable
+    # state subtrees such as cron/profiles/backups. A prior version removed
+    # ~/.hermes/cron/output when empty; that was not the direct cause of the
+    # registry loss, but cron-state cleanup should be explicit, never generic.
     hermes_home = get_hermes_home()
-    _PROTECTED_TOP_LEVEL = {
-        "logs", "memories", "sessions", "cron", "cronjobs",
-        "cache", "skills", "plugins", "disk-cleanup", "optional-skills",
-        "hermes-agent", "backups", "profiles", ".worktrees",
-    }
     empty_removed = 0
     try:
         for dirpath in sorted(hermes_home.rglob("*"), reverse=True):
             if not dirpath.is_dir() or dirpath == hermes_home:
                 continue
-            try:
-                rel_parts = dirpath.relative_to(hermes_home).parts
-            except ValueError:
-                continue
-            # Skip the well-known top-level state dirs themselves.
-            if len(rel_parts) == 1 and rel_parts[0] in _PROTECTED_TOP_LEVEL:
+            if is_protected_cleanup_path(dirpath):
                 continue
             try:
                 if not any(dirpath.iterdir()):
@@ -481,7 +511,14 @@ def guess_category(path: Path) -> Optional[str]:
         }:
             return None
         if top == "cron" or top == "cronjobs":
-            return "cron-output"
+            # Only files under the disposable ``output/`` subtree are
+            # cleanup candidates. Top-level cron control-plane state
+            # (e.g. ``jobs.json``, ``.tick.lock``) must never be
+            # auto-tracked — deleting it wipes the live scheduler
+            # registry. See issue #32164.
+            if len(rel.parts) >= 2 and rel.parts[1] == "output":
+                return "cron-output"
+            return None
         if top == "cache":
             return "temp"
     except ValueError:

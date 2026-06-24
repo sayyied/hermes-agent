@@ -129,11 +129,39 @@ class TestGuessCategory:
 
     def test_cron_subtree_categorised(self, _isolate_env):
         dg = _load_lib()
-        cron_dir = _isolate_env / "cron"
-        cron_dir.mkdir()
-        p = cron_dir / "job_output.md"
+        # Only files under ``cron/output/`` are disposable run artifacts.
+        output_dir = _isolate_env / "cron" / "output" / "job_123"
+        output_dir.mkdir(parents=True)
+        p = output_dir / "run.md"
         p.write_text("x")
         assert dg.guess_category(p) == "cron-output"
+
+    def test_cron_jobs_json_not_tracked(self, _isolate_env):
+        """Regression for #32164: the cron registry must never be tracked."""
+        dg = _load_lib()
+        cron_dir = _isolate_env / "cron"
+        cron_dir.mkdir()
+        p = cron_dir / "jobs.json"
+        p.write_text("[]")
+        assert dg.guess_category(p) is None
+
+    def test_cron_tick_lock_not_tracked(self, _isolate_env):
+        """Regression for #32164: cron tick-lock is control-plane state."""
+        dg = _load_lib()
+        cron_dir = _isolate_env / "cron"
+        cron_dir.mkdir()
+        p = cron_dir / ".tick.lock"
+        p.write_text("")
+        assert dg.guess_category(p) is None
+
+    def test_cronjobs_top_level_not_tracked(self, _isolate_env):
+        """The legacy ``cronjobs`` alias is also control-plane at the top."""
+        dg = _load_lib()
+        cron_dir = _isolate_env / "cronjobs"
+        cron_dir.mkdir()
+        p = cron_dir / "jobs.json"
+        p.write_text("[]")
+        assert dg.guess_category(p) is None
 
     def test_ordinary_file_returns_none(self, _isolate_env):
         dg = _load_lib()
@@ -194,6 +222,30 @@ class TestTrackForgetQuick:
         dg.quick()
         for d in ("logs", "memories", "sessions", "cron", "cache"):
             assert (_isolate_env / d).exists(), f"{d}/ should be preserved"
+
+    def test_quick_preserves_cron_subtree_even_when_empty(self, _isolate_env):
+        """Regression: generic cleanup must never remove cron control-plane paths."""
+        dg = _load_lib()
+        cron_output = _isolate_env / "cron" / "output"
+        registry_backups = _isolate_env / "cron" / "registry-backups"
+        mirror_backups = _isolate_env / "backups" / "cron-registry"
+        for d in (cron_output, registry_backups, mirror_backups):
+            d.mkdir(parents=True)
+        summary = dg.quick()
+        assert summary["empty_dirs"] == 0
+        for d in (cron_output, registry_backups, mirror_backups):
+            assert d.exists(), f"{d} should be preserved"
+
+    def test_quick_refuses_tracked_cron_output_deletion(self, _isolate_env):
+        """Cron output is cron-adjacent state; cleanup may track but not delete it."""
+        dg = _load_lib()
+        p = _isolate_env / "cron" / "output" / "job" / "run.md"
+        p.parent.mkdir(parents=True)
+        p.write_text("x")
+        assert dg.track(str(p), "cron-output", silent=True) is True
+        summary = dg.quick()
+        assert summary["deleted"] == 0
+        assert p.exists()
 
 
 class TestStatus:
