@@ -201,6 +201,72 @@ def test_items_sanitized_in_array_schema():
     assert items == {"type": "object", "properties": {}}
 
 
+def test_ref_with_default_sibling_stripped():
+    """Strict backends reject ``default`` alongside ``$ref``."""
+    tools = [_tool("t", {
+        "type": "object",
+        "properties": {
+            "payload": {"$ref": "#/$defs/Payload", "default": None},
+        },
+        "$defs": {
+            "Payload": {
+                "type": "object",
+                "properties": {"q": {"type": "string"}},
+            },
+        },
+    })]
+    out = sanitize_tool_schemas(tools)
+    payload = out[0]["function"]["parameters"]["properties"]["payload"]
+    assert payload == {"$ref": "#/$defs/Payload"}
+
+
+def test_nullable_union_collapse_does_not_leave_default_on_ref():
+    """Nullable anyOf collapse must not attach ``default`` to a ``$ref`` branch."""
+    tools = [_tool("t", {
+        "type": "object",
+        "properties": {
+            "input": {
+                "anyOf": [
+                    {"$ref": "#/$defs/Payload"},
+                    {"type": "null"},
+                ],
+                "default": None,
+            },
+        },
+        "$defs": {
+            "Payload": {
+                "type": "object",
+                "properties": {"q": {"type": "string"}},
+            },
+        },
+    })]
+    out = sanitize_tool_schemas(tools)
+    prop = out[0]["function"]["parameters"]["properties"]["input"]
+    assert prop["$ref"] == "#/$defs/Payload"
+    assert "default" not in prop
+    assert prop.get("nullable") is True
+
+
+def test_ref_description_preserved():
+    """Annotation siblings that strict backends allow should survive."""
+    tools = [_tool("t", {
+        "type": "object",
+        "properties": {
+            "payload": {
+                "$ref": "#/$defs/Payload",
+                "description": "The payload",
+            },
+        },
+        "$defs": {
+            "Payload": {"type": "object", "properties": {}},
+        },
+    })]
+    out = sanitize_tool_schemas(tools)
+    payload = out[0]["function"]["parameters"]["properties"]["payload"]
+    assert payload["description"] == "The payload"
+    assert payload["$ref"] == "#/$defs/Payload"
+
+
 def test_empty_tools_list_returns_empty():
     assert sanitize_tool_schemas([]) == []
 
@@ -417,7 +483,7 @@ def test_strip_responses_format_tools():
 
     result, stripped = strip_pattern_and_format(tools)
     assert stripped == 1, f"Expected 1 pattern stripped, got {stripped}"
-    
+
     # Verify pattern keyword was removed from includeDomains
     domains = result[0]["parameters"]["properties"]["includeDomains"]["items"]
     assert "pattern" not in domains, f"pattern should be stripped: {domains}"
@@ -444,7 +510,7 @@ def test_strip_responses_idempotent():
     result, first = strip_pattern_and_format(tools)
     assert first == 0, f"Expected 0 stripped (property pattern preserved), got {first}"
     assert "pattern" in result[0]["parameters"]["properties"], "property named pattern should survive"
-    
+
     # Pass 2 - idempotent
     _, second = strip_pattern_and_format(tools)
     assert second == 0, f"Expected 0 on second pass, got {second}"
