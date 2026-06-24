@@ -801,6 +801,7 @@ class GatewayStreamConsumer:
         if not text.strip():
             return reply_to_id
         try:
+            meta = self._metadata_for_send(final=final)
             result = await self.adapter.send(
                 chat_id=self.chat_id,
                 content=text,
@@ -1577,7 +1578,7 @@ class GatewayStreamConsumer:
                     reply_to=self._initial_reply_to_id,
                     metadata=self._metadata_for_send(
                         final=finalize,
-                        expect_edits=True,
+                        expect_edits=not bool(self._initial_reply_to_id),
                     ),
                 )
                 if result.success:

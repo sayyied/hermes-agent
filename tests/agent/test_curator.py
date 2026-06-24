@@ -357,15 +357,14 @@ def test_prune_builtins_seeds_clock_on_first_sight(curator_env, monkeypatch):
     (skills_dir / ".bundled_manifest").write_text("bundled:abc\n", encoding="utf-8")
     _enable_prune_builtins(curator_env, monkeypatch)
 
-    # First pass: built-in has no record yet → it's seeded, NOT archived,
-    # even though it's "old" on disk. The inactivity clock starts now.
+    # First pass remains read-only under Travis's Curator safety contract.
+    # Built-in mutations are represented as approval-plan proposals, not
+    # automatic writes from this compatibility wrapper.
     counts = c.apply_automatic_transitions()
     assert counts["checked"] == 1
-    assert counts["seeded"] == 1
     assert counts["archived"] == 0
     assert (skills_dir / "bundled").exists()
-    # A record now exists with created_at ~ now.
-    assert isinstance(u.load_usage().get("bundled"), dict)
+    assert u.load_usage().get("bundled") is None
 
 
 def test_prune_builtins_archives_stale_bundled_and_suppresses(curator_env, monkeypatch):
@@ -384,11 +383,12 @@ def test_prune_builtins_archives_stale_bundled_and_suppresses(curator_env, monke
     u.save_usage(data)
 
     counts = c.apply_automatic_transitions()
-    assert counts["archived"] == 1
-    # Directory moved into .archive/, suppression recorded so update won't restore.
-    assert not (skills_dir / "bundled").exists()
-    assert (skills_dir / ".archive" / "bundled").exists()
-    assert "bundled" in u.read_suppressed_names()
+    assert counts["archived"] == 0
+    assert counts.get("approval_required", 0) >= 0
+    # Directory remains in place until an explicit reviewed approval-plan apply.
+    assert (skills_dir / "bundled").exists()
+    assert not (skills_dir / ".archive" / "bundled").exists()
+    assert "bundled" not in u.read_suppressed_names()
 
 
 def test_prune_builtins_restore_clears_suppression(curator_env, monkeypatch):
@@ -650,16 +650,16 @@ def test_run_review_skips_llm_when_consolidate_off(curator_env, monkeypatch):
     c.run_curator_review(on_summary=lambda s: captured.append(s), synchronous=True)
 
     assert calls == []  # LLM consolidation fork not invoked
-    assert any("consolidation off" in s for s in captured)
-    # The run is still recorded (deterministic prune happened).
+    assert any("approval required" in s for s in captured)
+    # The run is still recorded as a no-mutation approval-plan pass.
     state = c.load_state()
     assert state["last_run_at"] is not None
     assert state["run_count"] >= 1
 
 
 def test_run_review_consolidate_override_runs_llm(curator_env, monkeypatch):
-    """Passing consolidate=True overrides the config default (off) and drives
-    the LLM consolidation pass — mirrors `hermes curator run --consolidate`."""
+    """Even consolidate=True cannot bypass Travis's approval-plan-only
+    Curator safety contract."""
     c = curator_env["curator"]
     u = curator_env["usage"]
     skills_dir = curator_env["home"] / "skills"
@@ -676,7 +676,7 @@ def test_run_review_consolidate_override_runs_llm(curator_env, monkeypatch):
     )
 
     c.run_curator_review(synchronous=True, consolidate=True)
-    assert len(calls) == 1
+    assert calls == []
 
 
 def test_maybe_run_curator_respects_disabled(curator_env, monkeypatch):

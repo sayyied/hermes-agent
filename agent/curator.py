@@ -60,6 +60,9 @@ DEFAULT_STALE_AFTER_DAYS = 30
 DEFAULT_ARCHIVE_AFTER_DAYS = 90
 CURATOR_REVIEW_MAX_ITERATIONS = 30
 CURATOR_DEFAULT_ENABLED = False
+# Upstream v0.17 adds an explicit consolidation gate. Keep it off by default
+# alongside Travis's Curator no-mutation safety contract.
+DEFAULT_CONSOLIDATE = False
 
 
 # ---------------------------------------------------------------------------
