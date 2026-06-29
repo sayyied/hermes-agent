@@ -77,6 +77,10 @@ The build-ready packet now covers:
 4. symmetric reply payload hash serialization and parser validation;
 5. docs sync and targeted verification.
 
+## Successor phase
+
+The next build-ready phase is `website/docs/developer-guide/build-ready/telegram-b2b-live-proof-rollout-packet.md`. Its objective is not to re-prove basic request/reply; that already works. Its objective is to make receiver-side acceptance proof reliably discoverable so live output can show `receiver_processing_proof=accepted` from sanitized receiver-owned evidence.
+
 ## Forbidden shortcuts
 
 - Do not disable `require_envelope`.

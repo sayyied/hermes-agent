@@ -722,7 +722,10 @@ const sidebars: SidebarsConfig = {
         'developer-guide/contributing',
         'developer-guide/telegram-b2b-consultation-hardening-plan',
         'developer-guide/build-ready/telegram-b2b-consultation-hardening-packet',
+        'developer-guide/telegram-b2b-live-proof-rollout-plan',
+        'developer-guide/build-ready/telegram-b2b-live-proof-rollout-packet',
         'wiki/telegram-b2b-consultation-hardening',
+        'wiki/telegram-b2b-live-proof-rollout',
         {
           type: 'category',
           label: 'ADRs',
