@@ -27,10 +27,15 @@ Design notes:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import re
+import sqlite3
 import sys
+import time
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 
 _USAGE_EXIT = 2
@@ -92,6 +97,330 @@ def _resolve_target(arg_to: Optional[str]) -> Optional[str]:
     if arg_to and arg_to.strip():
         return arg_to.strip()
     return None
+
+
+def _telegram_b2b_extra_from_config() -> dict:
+    """Return Telegram bot_to_bot extra from the active profile config."""
+    try:
+        from gateway.config import Platform, load_gateway_config
+
+        config = load_gateway_config()
+        pconfig = config.platforms.get(Platform.TELEGRAM)
+        extra = getattr(pconfig, "extra", {}) if pconfig else {}
+        return dict(extra or {})
+    except Exception:
+        return {}
+
+
+def _infer_from_bot_username(from_profile: str, to_profile: str) -> str | None:
+    """Infer sender bot username from the target profile's trust config.
+
+    The sender's own active config lists outbound targets, not necessarily its
+    own username. The receiving profile config must already trust the sender for
+    B2B dispatch, so it is the safest local source for ``from_bot_username``.
+    """
+    try:
+        from hermes_cli.config import get_hermes_home
+        import yaml  # type: ignore[import-not-found]
+
+        home = get_hermes_home()
+        target_cfg = home / "profiles" / to_profile / "config.yaml"
+        if not target_cfg.exists():
+            return None
+        cfg = yaml.safe_load(target_cfg.read_text(encoding="utf-8")) or {}
+        raw = (((cfg.get("gateway") or {}).get("platforms") or {}).get("telegram") or {}).get("extra") or {}
+        b2b = raw.get("bot_to_bot") or {}
+        trusted = b2b.get("trusted_bots") or {}
+        entry = trusted.get(from_profile) or trusted.get(from_profile.lower())
+        if isinstance(entry, dict):
+            username = str(entry.get("username") or "").strip()
+            return username or None
+    except Exception:
+        return None
+    return None
+
+
+def _wrap_b2b_message(args: argparse.Namespace, target: str, message: str) -> tuple[str, str, dict]:
+    """Wrap a ``hermes send`` body in a Telegram B2B envelope."""
+    from gateway.telegram_b2b import BotToBotPolicy, build_b2b_request
+
+    to_profile = (getattr(args, "to_profile", None) or "").strip().lower()
+    if not to_profile:
+        if target.startswith("telegram:@"):
+            to_profile = target.split(":@", 1)[1].rsplit("_bot", 1)[0].split("_", 1)[0].lower()
+        else:
+            raise ValueError("--to-profile is required with --b2b-envelope unless --to is telegram:@bot")
+    from_profile = (getattr(args, "from_profile", None) or "sayeeda").strip().lower()
+    extra = _telegram_b2b_extra_from_config()
+    policy = BotToBotPolicy.from_extra(extra)
+    if policy.profile_key != from_profile:
+        # Preserve active config as source of truth, but make the mismatch loud.
+        from_profile = policy.profile_key
+    from_bot_username = getattr(args, "from_bot_username", None) or _infer_from_bot_username(from_profile, to_profile)
+    outbound = build_b2b_request(
+        target_key=to_profile,
+        payload=message,
+        policy=policy,
+        purpose=getattr(args, "purpose", None) or "consultation",
+        requires_reply=bool(getattr(args, "requires_reply", False)),
+        from_bot_username=from_bot_username,
+        ttl_seconds=getattr(args, "ttl_seconds", None),
+        parent_trace_id=getattr(args, "parent_trace_id", None),
+        reply_to=getattr(args, "reply_to", None),
+    )
+    wrapped_target = f"telegram:{outbound.target_username}"
+    meta = {
+        "envelope_trace_id": outbound.envelope.trace_id or outbound.envelope.id,
+        "target_profile": outbound.target_key,
+        "target_bot": outbound.target_username,
+        "from_profile": from_profile,
+        "from_bot_username": from_bot_username,
+        "purpose": outbound.envelope.purpose,
+        "processing_proof": "unknown",
+        "sent_at": outbound.envelope.created_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "expires_at": outbound.envelope.expires_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "request_payload_hash": outbound.envelope.payload_hash,
+        "warning": "Transport send only; verify receiver gateway accepted and dispatched this trace before treating it as council consultation proof.",
+    }
+    return wrapped_target, outbound.text, meta
+
+
+def _poll_b2b_reply(
+    *,
+    trace_id: str,
+    from_profile: str,
+    timeout_seconds: float,
+    since: float,
+    poll_interval: float = 1.0,
+) -> dict | None:
+    """Wait for a B2B reply envelope rooted at ``trace_id`` in state.db.
+
+    ``hermes send`` is transport-only, but B2B replies come back through the
+    sender gateway as ordinary Telegram sessions. Poll the active profile's
+    session DB so operator scripts can collect the real reply without falling
+    back to profile-scoped CLI consultations.
+    """
+    if not trace_id or timeout_seconds <= 0:
+        return None
+
+    from hermes_cli.config import get_hermes_home
+    from gateway.telegram_b2b import parse_b2b_envelope
+
+    deadline = time.time() + timeout_seconds
+    db_path = get_hermes_home() / "state.db"
+    if not db_path.exists():
+        return None
+
+    query = (
+        "SELECT m.id AS message_id, m.session_id, m.content, m.timestamp "
+        "FROM messages m JOIN sessions s ON s.id = m.session_id "
+        "WHERE m.role = 'user' AND m.timestamp >= ? "
+        "AND m.content LIKE ? "
+        "ORDER BY m.timestamp ASC"
+    )
+    like = f"%{trace_id}%"
+    while time.time() <= deadline:
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2)
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(query, (since - 2.0, like)).fetchall()
+            conn.close()
+        except sqlite3.Error:
+            rows = []
+        for row in rows:
+            content = row["content"] or ""
+            try:
+                envelope = parse_b2b_envelope(content)
+            except ValueError:
+                continue
+            if envelope.root != trace_id or envelope.type != "reply":
+                continue
+            if envelope.to_key != from_profile:
+                continue
+            return {
+                "session_id": row["session_id"],
+                "message_id": row["message_id"],
+                "reply_trace_id": envelope.trace_id or envelope.id,
+                "root_trace_id": envelope.root,
+                "from_profile": envelope.from_key,
+                "to_profile": envelope.to_key,
+                "payload": envelope.payload,
+                "payload_hash": envelope.payload_hash,
+            }
+        time.sleep(max(poll_interval, 0.1))
+    return None
+
+
+
+def _safe_profile_key(profile: str) -> str | None:
+    key = str(profile or "").strip().lower()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,63}", key):
+        return None
+    if ".." in key or "/" in key or "\\" in key:
+        return None
+    return key
+
+
+def _sha256_line(line: str) -> str:
+    return "sha256:" + hashlib.sha256((line or "").encode("utf-8", "replace")).hexdigest()
+
+
+def _extract_timestamp(text: str) -> str | None:
+    match = re.search(r"\d{4}-\d{2}-\d{2}[T ][0-9:.+-]+Z?", text or "")
+    return match.group(0) if match else None
+
+
+def _lookup_b2b_receiver_proof(trace_id: str, to_profile: str) -> dict:
+    """Look for sanitized local receiver acceptance proof for a B2B trace."""
+    base = {
+        "receiver_processing_proof": "not_checked",
+        "receiver_profile": str(to_profile or "").strip().lower() or None,
+    }
+    trace = str(trace_id or "").strip()
+    profile_key = _safe_profile_key(to_profile)
+    if not trace or not profile_key:
+        return base
+    base["receiver_profile"] = profile_key
+    try:
+        from hermes_cli.config import get_hermes_home
+        home = get_hermes_home().expanduser().resolve()
+    except Exception:
+        return base
+    profiles_root = (home / "profiles").resolve()
+    profile_dir = (profiles_root / profile_key).resolve()
+    try:
+        profile_dir.relative_to(profiles_root)
+    except ValueError:
+        return base
+    if not profile_dir.exists() or not profile_dir.is_dir():
+        return base
+
+    evidence_base = {"trace_id": trace}
+    log_candidates = [
+        profile_dir / "logs" / "gateway.log",
+        profile_dir / "gateway.log",
+        profile_dir / "logs" / "telegram.log",
+    ]
+    for log_path in log_candidates:
+        try:
+            if not log_path.exists() or not log_path.is_file():
+                continue
+            with log_path.open("r", encoding="utf-8", errors="replace") as fh:
+                lines = fh.readlines()[-5000:]
+            for line in lines:
+                if trace in line:
+                    evidence = dict(evidence_base)
+                    evidence.update({"source": "gateway_log", "line_hash": _sha256_line(line.rstrip("\n"))})
+                    ts = _extract_timestamp(line)
+                    if ts:
+                        evidence["timestamp"] = ts
+                    return {"receiver_processing_proof": "accepted", "receiver_profile": profile_key, "receiver_evidence": evidence}
+        except OSError:
+            continue
+
+    db_candidates = [profile_dir / "state.db", profile_dir / "sessions" / "state.db"]
+    for db_path in db_candidates:
+        try:
+            if not db_path.exists() or not db_path.is_file():
+                continue
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2)
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT m.timestamp FROM messages m WHERE m.content LIKE ? ORDER BY m.timestamp ASC LIMIT 1",
+                (f"%{trace}%",),
+            ).fetchone()
+            conn.close()
+            if row:
+                evidence = dict(evidence_base)
+                evidence["source"] = "state_db"
+                try:
+                    evidence["timestamp"] = datetime.fromtimestamp(float(row["timestamp"]), tz=timezone.utc).isoformat().replace("+00:00", "Z")
+                except Exception:
+                    pass
+                return {"receiver_processing_proof": "accepted", "receiver_profile": profile_key, "receiver_evidence": evidence}
+        except sqlite3.Error:
+            continue
+        except OSError:
+            continue
+
+    return {"receiver_processing_proof": "missing", "receiver_profile": profile_key, "receiver_evidence": evidence_base}
+
+
+def _redact_b2b_value(value: Any) -> Any:
+    """Recursively keep the consultation ledger free of obvious secrets."""
+    secret_keys = {"token", "api_key", "apikey", "authorization", "password", "secret", "credential", "env"}
+    if isinstance(value, dict):
+        redacted = {}
+        for key, item in value.items():
+            if any(part in str(key).lower() for part in secret_keys):
+                redacted[key] = "[REDACTED]"
+            else:
+                redacted[key] = _redact_b2b_value(item)
+        return redacted
+    if isinstance(value, list):
+        return [_redact_b2b_value(item) for item in value]
+    if isinstance(value, str):
+        return re.sub(r"(?i)(bot\d{4,}:[A-Za-z0-9_-]{20,}|Bearer\s+[A-Za-z0-9._-]+)", "[REDACTED]", value)
+    return value
+
+
+def _record_b2b_consultation(entry: dict) -> None:
+    """Append one redacted consultation entry to ~/.hermes/state/b2b_consultations.jsonl."""
+    try:
+        from hermes_cli.config import get_hermes_home
+        ledger_path = get_hermes_home() / "state" / "b2b_consultations.jsonl"
+        ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        clean = _redact_b2b_value(dict(entry or {}))
+        clean.setdefault("schema", "hermes_b2b_consultation_v1")
+        with ledger_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(clean, sort_keys=True, separators=(",", ":")) + "\n")
+    except Exception:
+        return
+
+
+def _build_b2b_consultation_ledger_entry(payload: dict, b2b_meta: dict, receiver_proof: dict | None) -> dict:
+    reply_payload = payload.get("b2b_reply") or {}
+    reply_status = "received" if payload.get("processing_proof") == "reply_received" else "timeout" if payload.get("processing_proof") == "reply_timeout" else "not_waited"
+    reply: dict[str, Any] = {"status": reply_status}
+    if isinstance(reply_payload, dict) and reply_status == "received":
+        reply.update({
+            "reply_trace_id": reply_payload.get("reply_trace_id"),
+            "session_id": reply_payload.get("session_id"),
+            "payload_hash": reply_payload.get("payload_hash") or ("sha256:" + hashlib.sha256(str(reply_payload.get("payload") or "").encode("utf-8")).hexdigest()),
+        })
+        concise = str(reply_payload.get("payload") or "").strip()
+        if concise and len(concise) <= 240:
+            reply["payload_concise"] = concise
+    return {
+        "schema": "hermes_b2b_consultation_v1",
+        "trace_id": b2b_meta.get("envelope_trace_id"),
+        "from_profile": b2b_meta.get("from_profile"),
+        "to_profile": b2b_meta.get("target_profile"),
+        "target_bot": b2b_meta.get("target_bot"),
+        "purpose": b2b_meta.get("purpose") or payload.get("purpose"),
+        "sent_at": b2b_meta.get("sent_at"),
+        "expires_at": b2b_meta.get("expires_at"),
+        "transport": {
+            "status": "sent" if payload.get("transport_sent") else "error",
+            "sent": bool(payload.get("transport_sent")),
+            "telegram_message_id": payload.get("telegram_message_id") or payload.get("message_id"),
+        },
+        "receiver_processing_proof": (receiver_proof or {}).get("receiver_processing_proof", "not_checked"),
+        "receiver_evidence": (receiver_proof or {}).get("receiver_evidence"),
+        "reply": reply,
+        "fallback": {"used": False, "reason": None, "session_id": None},
+    }
+
+
+def validate_b2b_fallback_marker(*, original_trace_id: str, marker_text: str, processing_proof: str | None = None, transport_error: str | None = None, receiver_error: str | None = None) -> bool:
+    """Validate the explicit degraded-mode marker required for any future fallback helper."""
+    trace = str(original_trace_id or "").strip()
+    marker = str(marker_text or "")
+    if not trace or f"FALLBACK_AFTER_B2B_TIMEOUT trace_id={trace}" not in marker:
+        raise ValueError("missing_fallback_after_b2b_timeout_marker")
+    if processing_proof != "reply_timeout" and not transport_error and not receiver_error:
+        raise ValueError("fallback_requires_timeout_or_error")
+    return True
 
 
 def _emit_result(
@@ -341,6 +670,14 @@ def cmd_send(args: argparse.Namespace) -> None:
     if subject:
         message = f"{subject}\n\n{message.lstrip()}"
 
+    b2b_meta = None
+    if getattr(args, "b2b_envelope", False):
+        try:
+            target, message, b2b_meta = _wrap_b2b_message(args, target, message)
+        except ValueError as exc:
+            print(f"hermes send: B2B envelope error: {exc}", file=sys.stderr)
+            sys.exit(_USAGE_EXIT)
+
     # Import lazily so `hermes send --help` stays fast and does not pull in
     # the full tool registry / gateway config stack.
     from tools.send_message_tool import send_message_tool
@@ -356,7 +693,40 @@ def cmd_send(args: argparse.Namespace) -> None:
         "message": message,
     }
 
+    wait_started_at = time.time()
     result = send_message_tool(tool_args)
+    if b2b_meta:
+        try:
+            payload = json.loads(result) if result else {}
+        except json.JSONDecodeError:
+            payload = {"error": "invalid JSON from send_message_tool", "raw": result}
+        transport_sent = bool(payload.get("success"))
+        payload.update(b2b_meta)
+        payload["transport_sent"] = transport_sent
+        if payload.get("message_id") is not None:
+            payload["telegram_message_id"] = payload.get("message_id")
+        wait_reply_seconds = float(getattr(args, "wait_reply_seconds", 0) or 0)
+        receiver_proof = _lookup_b2b_receiver_proof(
+            str(b2b_meta.get("envelope_trace_id") or ""),
+            str(b2b_meta.get("target_profile") or ""),
+        )
+        payload.update(receiver_proof)
+        if transport_sent and wait_reply_seconds > 0:
+            reply = _poll_b2b_reply(
+                trace_id=str(b2b_meta.get("envelope_trace_id") or ""),
+                from_profile=str(b2b_meta.get("from_profile") or ""),
+                timeout_seconds=wait_reply_seconds,
+                since=wait_started_at,
+            )
+            if reply:
+                payload["processing_proof"] = "reply_received"
+                payload["b2b_reply"] = reply
+                payload.pop("warning", None)
+            else:
+                payload["processing_proof"] = "reply_timeout"
+                payload["warning"] = "Transport sent, but no B2B reply envelope was observed in the sender session DB before the wait timeout. No fallback was run."
+        _record_b2b_consultation(_build_b2b_consultation_ledger_entry(payload, b2b_meta, receiver_proof))
+        result = json.dumps(payload)
     exit_code = _emit_result(
         result,
         json_mode=getattr(args, "json", False),
@@ -463,6 +833,22 @@ def register_send_subparser(subparsers) -> argparse.ArgumentParser:
         default=False,
         help="Emit raw JSON result instead of human-readable output.",
     )
+
+    parser.add_argument(
+        "--b2b-envelope",
+        action="store_true",
+        default=False,
+        help="Wrap the message in a Hermes Telegram bot-to-bot envelope before sending.",
+    )
+    parser.add_argument("--from-profile", default="sayeeda", help="B2B sender profile key (default: sayeeda; active config profile_key remains authoritative).")
+    parser.add_argument("--from-bot-username", default=None, help="B2B sender bot @username when it cannot be inferred from the target profile config.")
+    parser.add_argument("--to-profile", default=None, help="B2B receiver profile key/alias, e.g. ada or adila.")
+    parser.add_argument("--purpose", default="consultation", help="B2B purpose string recorded in the envelope.")
+    parser.add_argument("--requires-reply", action="store_true", default=False, help="Mark the B2B envelope as requiring a reply.")
+    parser.add_argument("--wait-reply-seconds", type=float, default=0, help="After a B2B send, wait this many seconds for a reply envelope rooted at the request trace.")
+    parser.add_argument("--ttl-seconds", type=int, default=None, help="B2B envelope TTL in seconds (default: bot_to_bot.max_chain_seconds).")
+    parser.add_argument("--parent-trace-id", default=None, help="Optional parent trace id for a continued B2B chain.")
+    parser.add_argument("--reply-to", default=None, help="Optional reply-to reference to include in the B2B envelope.")
 
     parser.set_defaults(func=cmd_send)
     return parser

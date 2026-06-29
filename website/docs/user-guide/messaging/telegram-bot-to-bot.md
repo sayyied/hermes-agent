@@ -55,6 +55,43 @@ Expected send behavior:
 - Reject or clearly fail closed on `telegram:@username:<thread>` unless Telegram documents a valid thread/topic shape for bot username DMs.
 - Omit Telegram topic parameters for ordinary username DMs.
 
+## Operator B2B envelope sends
+
+Plain `hermes send --to telegram:@ada_engineering_bot --file brief.md` proves Telegram transport only. It does not prove the receiving Hermes gateway accepted or dispatched the brief when `bot_to_bot.require_envelope: true`.
+
+Use the envelope wrapper for council/profile consultations:
+
+```bash
+hermes send \
+  --to telegram:@ada_engineering_bot \
+  --b2b-envelope \
+  --from-profile sayeeda \
+  --to-profile ada \
+  --purpose audit \
+  --requires-reply \
+  --wait-reply-seconds 60 \
+  --file /tmp/brief.md \
+  --json
+```
+
+The command resolves `--to-profile` through `gateway.platforms.telegram.extra.bot_to_bot.trusted_bots`, wraps the body in a `Hermes-B2B v1` envelope with `envelope_type: hermes_bot_to_bot_v1`, profile/bot identities, `trace_id`, TTL/expiry, purpose, reply requirement, and `payload_hash`, then sends via Bot API `sendMessage(chat_id='@target_bot')`.
+
+JSON output reports transport and proof status separately:
+
+- `transport_sent`: whether Telegram accepted the outbound send.
+- `telegram_message_id`: Telegram message id when available.
+- `envelope_trace_id`: request trace id.
+- `target_profile` / `target_bot`: resolved receiver.
+- `processing_proof`: `reply_received`, `reply_timeout`, or `unknown` when no wait was requested.
+- `receiver_processing_proof`: `accepted`, `missing`, or `not_checked` from sanitized local receiver profile log/state lookup when available.
+- `receiver_evidence`: sanitized receiver metadata (`source`, `trace_id`, optional `timestamp`, and log `line_hash`), never raw log content or secrets.
+- `b2b_reply`: returned reply envelope proof when `processing_proof=reply_received`, including the reply payload hash when present.
+- `warning`: present only for transport-only or timeout states where consultation proof is incomplete.
+
+A valid live council consultation prefers a structured B2B reply envelope rooted at the request trace (`processing_proof=reply_received`). Receiver proof is useful acceptance evidence, but `transport_sent` and Telegram `message_id` alone are not consultation proof.
+
+If the send returns a Telegram message id but receiver logs show `missing_envelope`, the verdict is PARTIAL/BLOCKED, not PASS. If no reply arrives before `--wait-reply-seconds`, `hermes send` returns `processing_proof=reply_timeout` and does not run fallback. A profile-scoped CLI fallback is degraded mode only after timeout or explicit transport/receiver error; it must include `FALLBACK_AFTER_B2B_TIMEOUT trace_id=<id>`, report the timeout/error evidence, profile, command, and session id, and never synthesize a Seven agent response as if it were live B2B.
+
 ## Configuration shape
 
 Configure policy under the Telegram platform config. Keep `enabled: false` until the implementation and tests are in place.
@@ -137,6 +174,9 @@ Required semantics:
 - `requires_reply`: whether the receiver is allowed/requested to reply.
 - `created_at`: message creation timestamp.
 - `expires_at`: hard expiry; expired messages are dropped or quarantined before agent dispatch.
+- `payload_hash`: SHA-256 integrity hash for rich request and reply envelopes; parsers reject mismatches.
+
+Rich reply envelopes also carry `message_type=reply`, `trace_id`, `parent_trace_id`, `purpose`, optional bot usernames, optional `reply_to`, and `payload_hash` so reply integrity is symmetric with request integrity.
 
 ## Inbound loop guard
 

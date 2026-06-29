@@ -8,12 +8,16 @@ from unittest.mock import AsyncMock, MagicMock
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import MessageEvent, MessageType
+from gateway.platforms.telegram import TelegramAdapter
 from gateway.session import SessionSource
 from gateway.telegram_b2b import (
+    BotToBotEnvelope,
     BotToBotLoopGuard,
     BotToBotPolicy,
+    build_b2b_request,
     build_b2b_reply,
     parse_b2b_envelope,
+    serialize_b2b_envelope,
 )
 
 
@@ -70,6 +74,7 @@ def _policy(*, autonomous=False, max_depth=3, max_chain_messages=8, pair_rate_li
                         "username": "@ada_engineering_bot",
                         "profile": "ada",
                         "allow_inbound": True,
+                        "allow_outbound": True,
                     },
                     "makeda": {
                         "username": "@makeda_research_bot",
@@ -98,6 +103,55 @@ def test_parse_b2b_envelope_extracts_required_fields():
     assert env.trace == ("ada",)
     assert env.requires_reply is True
     assert env.payload == "check this"
+
+
+def test_build_and_parse_rich_b2b_request_envelope_with_payload_hash():
+    outbound = build_b2b_request(
+        target_key="ada",
+        payload="review this safely",
+        policy=_policy(autonomous=True),
+        purpose="audit",
+        requires_reply=True,
+        from_bot_username="@sayy_herm_bot",
+        now_fn=lambda: datetime.fromtimestamp(1000.0, timezone.utc),
+        id_fn=lambda: "trace-rich-1",
+    )
+
+    assert outbound.target_username == "@ada_engineering_bot"
+    assert "Hermes-B2B v1" in outbound.text
+    assert "hermes_bot_to_bot_v1" in outbound.text
+    parsed = parse_b2b_envelope(outbound.text)
+    assert parsed.trace_id == "trace-rich-1"
+    assert parsed.from_key == "sayeeda"
+    assert parsed.from_bot_username == "@sayy_herm_bot"
+    assert parsed.to_key == "ada"
+    assert parsed.to_bot_username == "@ada_engineering_bot"
+    assert parsed.purpose == "audit"
+    assert parsed.requires_reply is True
+    assert parsed.payload == "review this safely"
+    assert parsed.payload_hash and parsed.payload_hash.startswith("sha256:")
+
+
+def test_telegram_trigger_cleaner_preserves_b2b_protocol_mentions():
+    outbound = build_b2b_request(
+        target_key="ada",
+        payload="review this safely",
+        policy=_policy(autonomous=True),
+        purpose="audit",
+        requires_reply=False,
+        from_bot_username="@sayy_herm_bot",
+        now_fn=lambda: datetime.fromtimestamp(1000.0, timezone.utc),
+        id_fn=lambda: "trace-rich-cleaner",
+    )
+    adapter = TelegramAdapter.__new__(TelegramAdapter)
+    adapter._bot = SimpleNamespace(username="ada_engineering_bot")
+
+    cleaned = adapter._clean_bot_trigger_text(outbound.text)
+
+    assert cleaned == outbound.text
+    assert cleaned is not None
+    parsed = parse_b2b_envelope(cleaned)
+    assert parsed.to_bot_username == "@ada_engineering_bot"
 
 
 def test_guard_drops_when_bot_to_bot_disabled():
@@ -225,6 +279,28 @@ def test_guard_rejects_duplicate_ttl_depth_trace_root_lifetime_chain_count_and_r
         policy=_policy(autonomous=True),
     )
     assert trace.reason == "self_in_trace"
+
+    reply_with_self_trace = BotToBotEnvelope(
+        id="reply-self-trace",
+        root="request-root",
+        from_key="ada",
+        to_key="sayeeda",
+        type="reply",
+        depth=1,
+        ttl=1,
+        trace=("sayeeda", "ada"),
+        requires_reply=False,
+        created_at=datetime.fromtimestamp(1000.0, timezone.utc),
+        expires_at=datetime.fromtimestamp(1100.0, timezone.utc),
+        payload="reply payload",
+    )
+    reply_allowed = BotToBotLoopGuard(now_fn=lambda: 1000.0).evaluate(
+        text=serialize_b2b_envelope(reply_with_self_trace),
+        source_username="@ada_engineering_bot",
+        source_bot_id="111",
+        policy=_policy(autonomous=True),
+    )
+    assert reply_allowed.action == "allow"
 
     stale = BotToBotLoopGuard(now_fn=lambda: 1000.0).evaluate(
         text=_envelope(
@@ -632,3 +708,56 @@ def test_invalid_b2b_payload_is_refused_without_raw_fallback():
         adapter._send_with_retry.assert_not_awaited()
 
     asyncio.run(_run())
+
+
+def test_build_b2b_reply_serializes_rich_metadata_and_payload_hash():
+    inbound = parse_b2b_envelope(
+        _envelope(
+            msg_id="inbound-rich-reply",
+            root="root-rich-reply",
+            depth=1,
+            ttl=2,
+            trace="ada",
+            created_at=datetime.fromtimestamp(1000.0, timezone.utc),
+            expires_at=datetime.fromtimestamp(1120.0, timezone.utc),
+        )
+    )
+    outbound = build_b2b_reply(
+        inbound=inbound,
+        target_key="makeda",
+        payload="Verified with source.",
+        policy=_policy(autonomous=True, max_depth=3),
+        now_fn=lambda: datetime.fromtimestamp(1010.0, timezone.utc),
+        id_fn=lambda: "reply-rich-1",
+    )
+
+    assert "payload_hash" in outbound.text
+    assert "message_type" in outbound.text
+    parsed = parse_b2b_envelope(outbound.text)
+    assert parsed.type == "reply"
+    assert parsed.trace_id == "reply-rich-1"
+    assert parsed.parent_trace_id == "root-rich-reply"
+    assert parsed.purpose == inbound.purpose
+    assert parsed.reply_to == (inbound.trace_id or inbound.id)
+    assert parsed.to_bot_username == "@makeda_research_bot"
+    assert parsed.payload_hash and parsed.payload_hash.startswith("sha256:")
+    assert parsed.payload == "Verified with source."
+
+
+def test_parse_b2b_reply_rejects_payload_hash_mismatch():
+    inbound = parse_b2b_envelope(_envelope(msg_id="inbound-hash", root="root-hash", trace="ada", ttl=2))
+    outbound = build_b2b_reply(
+        inbound=inbound,
+        target_key="makeda",
+        payload="Original reply payload.",
+        policy=_policy(autonomous=True, max_depth=3),
+        id_fn=lambda: "reply-hash-1",
+    )
+    tampered = outbound.text.replace("Original reply payload.", "Tampered reply payload.")
+
+    try:
+        parse_b2b_envelope(tampered)
+    except ValueError as exc:
+        assert str(exc) == "payload_hash_mismatch"
+    else:
+        raise AssertionError("expected payload_hash_mismatch")

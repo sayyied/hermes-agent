@@ -7,6 +7,7 @@ non-dispatch decision, and outbound replies must pass the wrapper policy checks.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
@@ -39,6 +40,14 @@ class BotToBotEnvelope:
     created_at: datetime
     expires_at: datetime
     payload: str = ""
+    envelope_type: str = "hermes_bot_to_bot_v1"
+    from_bot_username: str | None = None
+    to_bot_username: str | None = None
+    trace_id: str | None = None
+    parent_trace_id: str | None = None
+    purpose: str = "consultation"
+    reply_to: str | None = None
+    payload_hash: str | None = None
 
 
 @dataclass(frozen=True)
@@ -200,6 +209,8 @@ def parse_b2b_envelope(text: str) -> BotToBotEnvelope:
         "expires_at",
     }
     missing = sorted(required - fields.keys())
+    if "envelope" in fields:
+        return _parse_json_b2b_envelope(fields["envelope"], payload_lines)
     if missing:
         raise ValueError("missing_envelope_fields")
 
@@ -229,6 +240,82 @@ def parse_b2b_envelope(text: str) -> BotToBotEnvelope:
         created_at=_parse_iso_utc(fields["created_at"]),
         expires_at=_parse_iso_utc(fields["expires_at"]),
         payload="\n".join(payload_lines).strip(),
+        trace_id=fields["id"],
+        parent_trace_id=None if fields["root"] == fields["id"] else fields["root"],
+    )
+
+
+def _payload_hash(body: str) -> str:
+    return "sha256:" + hashlib.sha256((body or "").encode("utf-8")).hexdigest()
+
+
+def _parse_json_b2b_envelope(raw_json: str, payload_lines: list[str]) -> BotToBotEnvelope:
+    """Parse the rich JSON-envelope form used by operator/CLI B2B sends."""
+    try:
+        data = json.loads(raw_json)
+    except json.JSONDecodeError as exc:
+        raise ValueError("malformed_envelope_json") from exc
+    if not isinstance(data, Mapping):
+        raise ValueError("malformed_envelope_json")
+    if str(data.get("envelope_type") or "").strip() != "hermes_bot_to_bot_v1":
+        raise ValueError("unknown_envelope_type")
+
+    body_from_payload = "\n".join(payload_lines).strip()
+    body = body_from_payload or str(data.get("body") or "")
+    required = {
+        "from_profile",
+        "to_profile",
+        "trace_id",
+        "depth",
+        "created_at",
+        "purpose",
+        "requires_reply",
+        "payload_hash",
+    }
+    missing = sorted(k for k in required if data.get(k) in (None, ""))
+    if missing or not (data.get("ttl_seconds") is not None or data.get("expires_at")):
+        raise ValueError("missing_envelope_fields")
+
+    expected_hash = str(data.get("payload_hash") or "").strip()
+    if expected_hash and expected_hash != _payload_hash(body):
+        raise ValueError("payload_hash_mismatch")
+
+    created_at = _parse_iso_utc(str(data["created_at"]))
+    if data.get("expires_at"):
+        expires_at = _parse_iso_utc(str(data["expires_at"]))
+    else:
+        expires_at = created_at + timedelta(seconds=_coerce_int(data.get("ttl_seconds"), 120, minimum=1))
+    ttl_seconds = int(max((expires_at - created_at).total_seconds(), 0))
+    trace_id = str(data["trace_id"]).strip()
+    parent_trace_id = data.get("parent_trace_id")
+    from_profile = str(data["from_profile"]).strip().lower()
+    to_profile = str(data["to_profile"]).strip().lower()
+    trace_raw = data.get("trace")
+    if isinstance(trace_raw, (list, tuple)):
+        trace = tuple(str(x).strip().lower() for x in trace_raw if str(x).strip())
+    else:
+        trace = (from_profile,)
+
+    return BotToBotEnvelope(
+        id=trace_id,
+        root=str(parent_trace_id or trace_id),
+        from_key=from_profile,
+        to_key=to_profile,
+        type=str(data.get("message_type") or data.get("type") or "request").strip().lower(),
+        depth=_coerce_int(data.get("depth"), 0, minimum=0),
+        ttl=ttl_seconds,
+        trace=trace,
+        requires_reply=_coerce_bool(data.get("requires_reply"), False),
+        created_at=created_at,
+        expires_at=expires_at,
+        payload=body,
+        from_bot_username=_normalize_username(data.get("from_bot_username")),
+        to_bot_username=_normalize_username(data.get("to_bot_username")),
+        trace_id=trace_id,
+        parent_trace_id=str(parent_trace_id) if parent_trace_id else None,
+        purpose=str(data.get("purpose") or "consultation"),
+        reply_to=str(data.get("reply_to")) if data.get("reply_to") else None,
+        payload_hash=expected_hash,
     )
 
 
@@ -253,9 +340,105 @@ class BotToBotOutbound:
     text: str
 
 
+def build_b2b_request(
+    *,
+    target_key: str,
+    payload: str,
+    policy: BotToBotPolicy,
+    purpose: str = "consultation",
+    requires_reply: bool = False,
+    from_bot_username: str | None = None,
+    parent_trace_id: str | None = None,
+    reply_to: str | None = None,
+    ttl_seconds: int | None = None,
+    now_fn=None,
+    id_fn=None,
+) -> BotToBotOutbound:
+    """Build an operator-directed B2B request envelope for CLI sends."""
+    if not policy.enabled:
+        raise ValueError("bot_to_bot_disabled")
+    clean_payload = (payload or "").strip()
+    if not _is_relayable_payload(clean_payload):
+        raise ValueError("empty_or_status_payload")
+    trusted_key, trusted_entry = find_trusted_outbound_bot(policy, target_key)
+    if not trusted_entry:
+        raise ValueError("unknown_outbound_bot")
+    if not _coerce_bool(trusted_entry.get("allow_outbound"), False):
+        raise ValueError("trusted_bot_outbound_disallowed")
+    target_username = _normalize_username(trusted_entry.get("username"))
+    target_profile = str(trusted_entry.get("profile") or trusted_key).strip().lower()
+    if not target_username:
+        raise ValueError("trusted_bot_missing_username")
+    from_username = _normalize_username(from_bot_username)
+    if not from_username:
+        raise ValueError("missing_from_bot_username")
+
+    now = (now_fn or (lambda: datetime.now(timezone.utc)))()
+    now_dt = datetime.fromtimestamp(float(now), tz=timezone.utc) if isinstance(now, (int, float)) else now.astimezone(timezone.utc)
+    ttl = _coerce_int(ttl_seconds, policy.max_chain_seconds, minimum=1)
+    trace_id = str((id_fn or (lambda: uuid.uuid4().hex))())
+    envelope = BotToBotEnvelope(
+        id=trace_id,
+        root=str(parent_trace_id or trace_id),
+        from_key=policy.profile_key,
+        to_key=target_profile,
+        type="request",
+        depth=0,
+        ttl=ttl,
+        trace=(policy.profile_key,),
+        requires_reply=bool(requires_reply),
+        created_at=now_dt,
+        expires_at=now_dt + timedelta(seconds=ttl),
+        payload=clean_payload,
+        from_bot_username=from_username,
+        to_bot_username=target_username,
+        trace_id=trace_id,
+        parent_trace_id=str(parent_trace_id) if parent_trace_id else None,
+        purpose=(purpose or "consultation").strip() or "consultation",
+        reply_to=reply_to,
+        payload_hash=_payload_hash(clean_payload),
+    )
+    return BotToBotOutbound(
+        target_key=target_profile,
+        target_username=target_username,
+        envelope=envelope,
+        text=serialize_b2b_envelope(envelope),
+    )
+
+
 def serialize_b2b_envelope(envelope: BotToBotEnvelope, payload: str | None = None) -> str:
     """Serialize a visible Hermes-B2B v1 envelope plus payload."""
     body = envelope.payload if payload is None else payload
+    if envelope.from_bot_username or envelope.to_bot_username or envelope.payload_hash:
+        data = {
+            "envelope_type": envelope.envelope_type,
+            "from_profile": envelope.from_key,
+            "from_bot_username": envelope.from_bot_username,
+            "to_profile": envelope.to_key,
+            "to_bot_username": envelope.to_bot_username,
+            "trace_id": envelope.trace_id or envelope.id,
+            "parent_trace_id": envelope.parent_trace_id,
+            "message_type": envelope.type,
+            "depth": envelope.depth,
+            "ttl_seconds": envelope.ttl,
+            "trace": list(envelope.trace),
+            "expires_at": envelope.expires_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "created_at": envelope.created_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "purpose": envelope.purpose,
+            "requires_reply": envelope.requires_reply,
+            "reply_to": envelope.reply_to,
+            "payload_hash": envelope.payload_hash or _payload_hash(body),
+            "body": body.strip(),
+        }
+        return "\n".join(
+            [
+                _HEADER,
+                "envelope: " + json.dumps(data, sort_keys=True, separators=(",", ":")),
+                "",
+                "Payload:",
+                body.strip(),
+            ]
+        )
     trace = ",".join(envelope.trace)
     requires_reply = "true" if envelope.requires_reply else "false"
     created = envelope.created_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -344,8 +527,9 @@ def build_b2b_reply(
         inbound.expires_at,
     )
     target_profile = str(trusted_entry.get("profile") or trusted_key).strip().lower()
+    reply_trace_id = str((id_fn or (lambda: uuid.uuid4().hex))())
     envelope = BotToBotEnvelope(
-        id=str((id_fn or (lambda: uuid.uuid4().hex))()),
+        id=reply_trace_id,
         root=inbound.root,
         from_key=policy.profile_key,
         to_key=target_profile,
@@ -357,6 +541,13 @@ def build_b2b_reply(
         created_at=now_dt,
         expires_at=expires_at,
         payload=clean_payload,
+        from_bot_username=inbound.to_bot_username,
+        to_bot_username=target_username,
+        trace_id=reply_trace_id,
+        parent_trace_id=inbound.root,
+        purpose=inbound.purpose,
+        reply_to=inbound.trace_id or inbound.id,
+        payload_hash=_payload_hash(clean_payload),
     )
     return BotToBotOutbound(
         target_key=target_profile,
@@ -489,6 +680,8 @@ class BotToBotLoopGuard:
 
         if envelope.from_key != str(trusted_entry.get("profile") or trusted_key).lower():
             return BotToBotDecision("quarantine", "envelope_sender_mismatch", envelope)
+        if envelope.from_bot_username and envelope.from_bot_username != _normalize_username(source_username):
+            return BotToBotDecision("quarantine", "envelope_sender_bot_mismatch", envelope)
         if envelope.to_key != policy.profile_key:
             return BotToBotDecision("quarantine", "envelope_wrong_recipient", envelope)
         now = self._now_fn()
@@ -504,7 +697,7 @@ class BotToBotLoopGuard:
             return BotToBotDecision("drop", "max_depth_exceeded", envelope)
         if envelope.ttl <= 0 and envelope.requires_reply:
             return BotToBotDecision("drop", "ttl_exhausted", envelope)
-        if policy.profile_key in envelope.trace:
+        if policy.profile_key in envelope.trace and envelope.type != "reply":
             return BotToBotDecision("drop", "self_in_trace", envelope)
 
         root_first_seen = self._root_first_seen.get(envelope.root)

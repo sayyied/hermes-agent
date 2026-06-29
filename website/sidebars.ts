@@ -720,6 +720,16 @@ const sidebars: SidebarsConfig = {
       collapsed: true,
       items: [
         'developer-guide/contributing',
+        'developer-guide/telegram-b2b-consultation-hardening-plan',
+        'developer-guide/build-ready/telegram-b2b-consultation-hardening-packet',
+        'wiki/telegram-b2b-consultation-hardening',
+        {
+          type: 'category',
+          label: 'ADRs',
+          items: [
+            'developer-guide/adr/telegram-b2b-consultation-hardening',
+          ],
+        },
         {
           type: 'category',
           label: 'Architecture',
