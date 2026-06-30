@@ -80,6 +80,10 @@ Implementation is complete only when these checks pass:
 
 Current targeted baseline: `26 passed, 1 warning` for B2B send/gateway/tool tests. The warning is an unrelated Hermes Relay aiohttp deprecation warning.
 
+## Rollout Implementation Note
+
+The follow-on live-proof rollout implemented receiver-owned proof lookup from structured receiver event JSONL, structured gateway acceptance log line hash, and parseable receiver `state.db` B2B envelope rows. These sources preserve the ADR distinction between transport proof, reply proof, receiver acceptance/dispatch proof, and fallback proof. Fresh live multi-profile closeout remains an operator step and must not require CI network access.
+
 ## Stop Conditions
 
 Stop and revisit this ADR if:

@@ -575,6 +575,46 @@ def _is_relayable_payload(payload: str) -> bool:
     return normalized not in forbidden
 
 
+def record_b2b_receiver_proof_event(
+    *,
+    envelope: BotToBotEnvelope | None,
+    receiver_profile: str,
+    source: str = "telegram_gateway_dispatch",
+    now_fn=None,
+) -> None:
+    """Append a minimal receiver-owned B2B acceptance proof event.
+
+    The file is intentionally profile-local: a profile gateway running with
+    ``HERMES_HOME=~/.hermes/profiles/<profile>`` writes under that receiver's
+    state directory. The event carries only trace/profile/source/timestamp and
+    no prompt body, config, token, or local path.
+    """
+    if envelope is None:
+        return
+    trace_id = str(envelope.trace_id or envelope.id or "").strip()
+    profile = str(receiver_profile or envelope.to_key or "").strip().lower()
+    if not trace_id or not profile:
+        return
+    try:
+        now = (now_fn or (lambda: datetime.now(timezone.utc)))()
+        now_dt = datetime.fromtimestamp(float(now), tz=timezone.utc) if isinstance(now, (int, float)) else now.astimezone(timezone.utc)
+        event = {
+            "schema": "hermes_b2b_receiver_proof_v1",
+            "proof": "accepted",
+            "trace_id": trace_id,
+            "receiver_profile": profile,
+            "source": str(source or "telegram_gateway_dispatch"),
+            "timestamp": now_dt.isoformat().replace("+00:00", "Z"),
+        }
+        home = Path(os.getenv("HERMES_HOME", "~/.hermes")).expanduser()
+        path = home / "state" / "b2b_receiver_proofs.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n")
+    except Exception:
+        return
+
+
 class BotToBotLoopGuard:
     """Bounded dedupe, lifetime, chain-count, trace, and rate guard."""
 

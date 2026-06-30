@@ -69,13 +69,14 @@ Expected success shape:
 
 ## Implemented hardening
 
-The build-ready packet now covers:
+The hardening and rollout implementation covers:
 
 1. receiver acceptance proof lookup with sanitized `accepted|missing|not_checked` classification;
 2. append-only `~/.hermes/state/b2b_consultations.jsonl` consultation ledger;
 3. timeout/no-fallback behavior for `hermes send`;
 4. symmetric reply payload hash serialization and parser validation;
-5. docs sync and targeted verification.
+5. receiver-owned proof discovery from structured receiver event JSONL, structured gateway log line hash, or parseable receiver `state.db` B2B envelope evidence;
+6. docs sync and targeted verification.
 
 ## Successor phase
 

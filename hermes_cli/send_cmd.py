@@ -270,8 +270,57 @@ def _extract_timestamp(text: str) -> str | None:
     return match.group(0) if match else None
 
 
+_B2B_RECEIVER_LOG_MARKERS = (
+    "B2B_RECEIVER_PROOF",
+    "Accepted Telegram B2B envelope for agent dispatch",
+)
+
+
+def _receiver_evidence_result(profile_key: str, evidence: dict) -> dict:
+    return {
+        "receiver_processing_proof": "accepted",
+        "receiver_profile": profile_key,
+        "receiver_evidence": evidence,
+    }
+
+
+def _receiver_log_line_has_acceptance_proof(line: str, trace: str, profile_key: str) -> bool:
+    if trace not in line:
+        return False
+    if not any(marker in line for marker in _B2B_RECEIVER_LOG_MARKERS):
+        return False
+    if "B2B_RECEIVER_PROOF" in line:
+        return re.search(r"\btrace_id=" + re.escape(trace) + r"\b", line) is not None
+    # Backwards-compatible with the existing sanitized gateway acceptance log.
+    if "Accepted Telegram B2B envelope for agent dispatch" in line:
+        if re.search(r"\btrace_id=" + re.escape(trace) + r"\b", line) is None:
+            return False
+        recipient_match = re.search(r"\bto=([a-z0-9_.-]+)\b", line)
+        return not recipient_match or recipient_match.group(1).lower() == profile_key
+    return False
+
+
+def _receiver_evidence_from_state_row(content: str, trace: str, profile_key: str) -> bool:
+    if trace not in (content or ""):
+        return False
+    try:
+        from gateway.telegram_b2b import parse_b2b_envelope
+
+        envelope = parse_b2b_envelope(content or "")
+    except ValueError:
+        return False
+    if envelope.to_key != profile_key:
+        return False
+    return trace in {envelope.trace_id, envelope.id, envelope.root, envelope.parent_trace_id}
+
+
 def _lookup_b2b_receiver_proof(trace_id: str, to_profile: str) -> dict:
-    """Look for sanitized local receiver acceptance proof for a B2B trace."""
+    """Look for sanitized local receiver acceptance proof for a B2B trace.
+
+    ``accepted`` is reserved for receiver-owned proof under the local receiver
+    profile home. Sender-side replies, arbitrary log mentions, and unrelated
+    state rows are deliberately insufficient.
+    """
     base = {
         "receiver_processing_proof": "not_checked",
         "receiver_profile": str(to_profile or "").strip().lower() or None,
@@ -296,6 +345,38 @@ def _lookup_b2b_receiver_proof(trace_id: str, to_profile: str) -> dict:
         return base
 
     evidence_base = {"trace_id": trace}
+
+    event_candidates = [
+        profile_dir / "state" / "b2b_receiver_proofs.jsonl",
+        profile_dir / "logs" / "b2b_receiver_proofs.jsonl",
+    ]
+    for event_path in event_candidates:
+        try:
+            if not event_path.exists() or not event_path.is_file():
+                continue
+            with event_path.open("r", encoding="utf-8", errors="replace") as fh:
+                lines = fh.readlines()[-5000:]
+            for line in lines:
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                if event.get("trace_id") != trace:
+                    continue
+                if _safe_profile_key(str(event.get("receiver_profile") or "")) != profile_key:
+                    continue
+                if event.get("proof") not in {"accepted", "dispatch_accepted"}:
+                    continue
+                evidence = dict(evidence_base)
+                evidence["source"] = "state_db"
+                if event.get("timestamp"):
+                    evidence["timestamp"] = str(event["timestamp"])
+                return _receiver_evidence_result(profile_key, evidence)
+        except OSError:
+            continue
+
     log_candidates = [
         profile_dir / "logs" / "gateway.log",
         profile_dir / "gateway.log",
@@ -308,13 +389,13 @@ def _lookup_b2b_receiver_proof(trace_id: str, to_profile: str) -> dict:
             with log_path.open("r", encoding="utf-8", errors="replace") as fh:
                 lines = fh.readlines()[-5000:]
             for line in lines:
-                if trace in line:
+                if _receiver_log_line_has_acceptance_proof(line, trace, profile_key):
                     evidence = dict(evidence_base)
                     evidence.update({"source": "gateway_log", "line_hash": _sha256_line(line.rstrip("\n"))})
                     ts = _extract_timestamp(line)
                     if ts:
                         evidence["timestamp"] = ts
-                    return {"receiver_processing_proof": "accepted", "receiver_profile": profile_key, "receiver_evidence": evidence}
+                    return _receiver_evidence_result(profile_key, evidence)
         except OSError:
             continue
 
@@ -325,19 +406,21 @@ def _lookup_b2b_receiver_proof(trace_id: str, to_profile: str) -> dict:
                 continue
             conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2)
             conn.row_factory = sqlite3.Row
-            row = conn.execute(
-                "SELECT m.timestamp FROM messages m WHERE m.content LIKE ? ORDER BY m.timestamp ASC LIMIT 1",
+            rows = conn.execute(
+                "SELECT m.timestamp, m.content FROM messages m WHERE m.content LIKE ? ORDER BY m.timestamp ASC LIMIT 25",
                 (f"%{trace}%",),
-            ).fetchone()
+            ).fetchall()
             conn.close()
-            if row:
+            for row in rows:
+                if not _receiver_evidence_from_state_row(row["content"] or "", trace, profile_key):
+                    continue
                 evidence = dict(evidence_base)
                 evidence["source"] = "state_db"
                 try:
                     evidence["timestamp"] = datetime.fromtimestamp(float(row["timestamp"]), tz=timezone.utc).isoformat().replace("+00:00", "Z")
                 except Exception:
                     pass
-                return {"receiver_processing_proof": "accepted", "receiver_profile": profile_key, "receiver_evidence": evidence}
+                return _receiver_evidence_result(profile_key, evidence)
         except sqlite3.Error:
             continue
         except OSError:

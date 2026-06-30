@@ -5,8 +5,9 @@ description: "Implementation packet for receiver-side proof discovery and multi-
 
 # Build-Ready Packet: Telegram B2B Live Proof Rollout
 
-Packet status: **BUILD-READY / NOT IMPLEMENTED**
+Packet status: **IMPLEMENTED / LOCAL PROOF PASS / LIVE CLOSEOUT PARTIAL**
 Date: 2026-06-29
+Implementation date: 2026-06-30
 Predecessor phase: Telegram B2B Consultation Hardening
 Predecessor commit: `6b210c8e1 feat: harden telegram b2b consultations`
 
@@ -167,19 +168,32 @@ Keep these semantics unchanged:
 - `reply_timeout` is degraded/no-live-reply proof and does not authorize silent synthesis.
 - Profile-scoped CLI fallback is degraded mode only after timeout/error and must carry the explicit fallback marker.
 
+## Implementation checkpoint
+
+Implemented on 2026-06-30:
+
+- `_lookup_b2b_receiver_proof()` now accepts only receiver-owned local proof under `~/.hermes/profiles/<profile>/`.
+- Gateway log proof requires a structured `B2B_RECEIVER_PROOF` line or legacy accepted-dispatch line with exact trace; returned metadata is limited to `source`, `trace_id`, optional `timestamp`, and `line_hash`.
+- Receiver `state.db` proof requires a parseable B2B envelope for the receiver profile with exact trace/root match.
+- Receiver gateways now append a minimal profile-local structured event (`state/b2b_receiver_proofs.jsonl`) at accepted dispatch; the event includes only schema/proof/trace/profile/source/timestamp and no payload/config/secret values.
+- Invalid or traversal profile keys return `not_checked`; missing proof remains `missing`.
+
+Redacted source audit for the latest supplied Ada trace found sanitized Ada gateway-log proof and receiver `state.db` proof; Makeda and Adila profiles did not contain that specific trace. No live gateway was restarted or reloaded in this phase. A fresh live smoke remains an operator closeout step if Travis authorizes live bot use.
+
 ## Acceptance criteria
 
-- [ ] Receiver proof source audit is documented in the handoff without secrets.
-- [ ] `_lookup_b2b_receiver_proof()` returns `accepted` from a receiver log proof with line hash.
-- [ ] `_lookup_b2b_receiver_proof()` returns `accepted` from a receiver state DB proof.
-- [ ] `_lookup_b2b_receiver_proof()` rejects invalid/traversal profile keys as `not_checked`.
-- [ ] Missing receiver evidence remains `missing`, not a crash.
-- [ ] B2B targeted tests remain green.
+- [x] Receiver proof source audit is documented in the handoff without secrets.
+- [x] `_lookup_b2b_receiver_proof()` returns `accepted` from a receiver log proof with line hash.
+- [x] `_lookup_b2b_receiver_proof()` returns `accepted` from a receiver state DB proof.
+- [x] `_lookup_b2b_receiver_proof()` rejects invalid/traversal profile keys as `not_checked`.
+- [x] Missing receiver evidence remains `missing`, not a crash.
+- [x] B2B targeted tests remain green.
 - [ ] Live Ada smoke returns `processing_proof=reply_received` and reply `payload_hash` when live tests are authorized.
 - [ ] At least one live smoke returns `receiver_processing_proof=accepted`, or the phase is closed as PARTIAL with an exact operational blocker.
+- [x] Ledger appends redacted entries with `fallback.used=false` for synthetic send/timeout coverage.
 - [ ] Ledger appends redacted entries with `fallback.used=false` for live smokes.
-- [ ] `npm run build` succeeds if docs/sidebars changed.
-- [ ] No gateway restart/systemd/cron/provider/config mutation occurs without explicit Travis authorization.
+- [x] `npm run build` succeeds if docs/sidebars changed.
+- [x] No gateway restart/systemd/cron/provider/config mutation occurs without explicit Travis authorization.
 
 ## Verification commands
 

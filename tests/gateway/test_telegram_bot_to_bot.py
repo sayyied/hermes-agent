@@ -399,6 +399,37 @@ def test_telegram_event_marks_bot_origin_with_username_and_id():
     assert event.source.bot_id == "111"
 
 
+def test_receiver_proof_event_writer_is_profile_local_and_sanitized(tmp_path, monkeypatch):
+    import json
+    from gateway.telegram_b2b import record_b2b_receiver_proof_event
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "ada-profile-home"))
+    envelope = parse_b2b_envelope(
+        _envelope(
+            msg_id="receiver-proof-trace",
+            root="receiver-proof-trace",
+            from_key="sayeeda",
+            to_key="ada",
+            trace="sayeeda",
+        )
+    )
+
+    record_b2b_receiver_proof_event(envelope=envelope, receiver_profile="ada", now_fn=lambda: 1000.0)
+
+    proof_path = tmp_path / "ada-profile-home" / "state" / "b2b_receiver_proofs.jsonl"
+    rows = proof_path.read_text(encoding="utf-8").splitlines()
+    assert len(rows) == 1
+    event = json.loads(rows[0])
+    assert event == {
+        "schema": "hermes_b2b_receiver_proof_v1",
+        "proof": "accepted",
+        "trace_id": "receiver-proof-trace",
+        "receiver_profile": "ada",
+        "source": "telegram_gateway_dispatch",
+        "timestamp": "1970-01-01T00:16:40Z",
+    }
+    assert str(tmp_path) not in rows[0]
+
 def test_telegram_bot_guard_dispatches_allowed_envelope_with_metadata():
     async def _run():
         extra = {

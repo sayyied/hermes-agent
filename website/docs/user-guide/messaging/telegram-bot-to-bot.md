@@ -83,8 +83,8 @@ JSON output reports transport and proof status separately:
 - `envelope_trace_id`: request trace id.
 - `target_profile` / `target_bot`: resolved receiver.
 - `processing_proof`: `reply_received`, `reply_timeout`, or `unknown` when no wait was requested.
-- `receiver_processing_proof`: `accepted`, `missing`, or `not_checked` from sanitized local receiver profile log/state lookup when available.
-- `receiver_evidence`: sanitized receiver metadata (`source`, `trace_id`, optional `timestamp`, and log `line_hash`), never raw log content or secrets.
+- `receiver_processing_proof`: `accepted`, `missing`, or `not_checked` from sanitized local receiver profile proof when available. Accepted proof requires receiver-owned evidence under the receiver profile home: a structured receiver proof event, a structured gateway acceptance log line (returned only as `line_hash`), or a receiver `state.db` B2B envelope row with the exact trace.
+- `receiver_evidence`: sanitized receiver metadata (`source`, `trace_id`, optional `timestamp`, and log `line_hash`), never raw log content, local paths, payload bodies, config values, or secrets.
 - `b2b_reply`: returned reply envelope proof when `processing_proof=reply_received`, including the reply payload hash when present.
 - `warning`: present only for transport-only or timeout states where consultation proof is incomplete.
 

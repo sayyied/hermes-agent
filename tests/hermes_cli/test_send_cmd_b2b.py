@@ -160,7 +160,7 @@ def test_receiver_proof_lookup_uses_sanitized_gateway_log(tmp_path, monkeypatch)
     log_dir = home / "profiles" / "ada" / "logs"
     log_dir.mkdir(parents=True)
     trace_id = "trace-proof-123"
-    raw_line = f"2026-06-29T12:00:00Z accepted Hermes-B2B trace={trace_id} token=SHOULD_NOT_LEAK\n"
+    raw_line = f"2026-06-29T12:00:00Z B2B_RECEIVER_PROOF proof=accepted source=telegram_gateway_dispatch trace_id={trace_id} receiver_profile=ada token=SHOULD_NOT_LEAK\n"
     (log_dir / "gateway.log").write_text(raw_line, encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
 
@@ -173,6 +173,96 @@ def test_receiver_proof_lookup_uses_sanitized_gateway_log(tmp_path, monkeypatch)
     assert proof["receiver_evidence"]["line_hash"].startswith("sha256:")
     assert "SHOULD_NOT_LEAK" not in str(proof)
     assert str(home) not in str(proof)
+
+
+def test_receiver_proof_lookup_state_db_parses_receiver_envelope(tmp_path, monkeypatch):
+    from hermes_cli.send_cmd import _lookup_b2b_receiver_proof
+    from gateway.telegram_b2b import BotToBotPolicy, build_b2b_request
+
+    home = tmp_path / "home"
+    profile_dir = home / "profiles" / "ada"
+    profile_dir.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    db_path = profile_dir / "state.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT,
+            timestamp REAL NOT NULL
+        );
+        """
+    )
+    trace_id = "state-db-trace-accepted"
+    policy = BotToBotPolicy.from_extra({"bot_to_bot": {"enabled": True, "profile": "sayeeda", "trusted_bots": {"ada": {"username": "@ada_engineering_bot", "profile": "ada", "allow_outbound": True}}}})
+    outbound = build_b2b_request(
+        target_key="ada",
+        payload="receiver state proof",
+        policy=policy,
+        from_bot_username="@sayy_herm_bot",
+        requires_reply=True,
+        id_fn=lambda: trace_id,
+    )
+    now = time.time()
+    conn.execute(
+        "INSERT INTO messages(session_id, role, content, timestamp) VALUES (?, ?, ?, ?)",
+        ("sess-ada", "user", outbound.text, now),
+    )
+    conn.commit()
+    conn.close()
+
+    proof = _lookup_b2b_receiver_proof(trace_id, "ada")
+
+    assert proof["receiver_processing_proof"] == "accepted"
+    assert proof["receiver_evidence"]["source"] == "state_db"
+    assert proof["receiver_evidence"]["trace_id"] == trace_id
+    assert str(home) not in str(proof)
+
+
+def test_receiver_proof_lookup_structured_receiver_event(tmp_path, monkeypatch):
+    from hermes_cli.send_cmd import _lookup_b2b_receiver_proof
+
+    home = tmp_path / "home"
+    state_dir = home / "profiles" / "ada" / "state"
+    state_dir.mkdir(parents=True)
+    trace_id = "structured-event-trace"
+    (state_dir / "b2b_receiver_proofs.jsonl").write_text(
+        '{"schema":"hermes_b2b_receiver_proof_v1","proof":"accepted","trace_id":"structured-event-trace","receiver_profile":"ada","source":"telegram_gateway_dispatch","timestamp":"2026-06-29T12:00:00Z","token":"SHOULD_NOT_LEAK"}\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    proof = _lookup_b2b_receiver_proof(trace_id, "ada")
+
+    assert proof["receiver_processing_proof"] == "accepted"
+    assert proof["receiver_evidence"] == {
+        "trace_id": trace_id,
+        "source": "state_db",
+        "timestamp": "2026-06-29T12:00:00Z",
+    }
+    assert "SHOULD_NOT_LEAK" not in str(proof)
+
+
+def test_receiver_proof_lookup_ignores_unstructured_trace_mentions(tmp_path, monkeypatch):
+    from hermes_cli.send_cmd import _lookup_b2b_receiver_proof
+
+    home = tmp_path / "home"
+    log_dir = home / "profiles" / "ada" / "logs"
+    log_dir.mkdir(parents=True)
+    trace_id = "trace-only-unrelated"
+    (log_dir / "gateway.log").write_text(
+        f"2026-06-29T12:00:00Z debug unrelated mention trace_id={trace_id} authorization=Bearer SHOULD_NOT_LEAK\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    proof = _lookup_b2b_receiver_proof(trace_id, "ada")
+
+    assert proof["receiver_processing_proof"] == "missing"
+    assert "SHOULD_NOT_LEAK" not in str(proof)
 
 
 def test_receiver_proof_lookup_missing_and_not_checked(tmp_path, monkeypatch):

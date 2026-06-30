@@ -6022,6 +6022,24 @@ class TelegramAdapter(BasePlatformAdapter):
                 )
                 return
             setattr(event, "bot_to_bot_envelope", decision.envelope)
+            try:
+                from gateway.telegram_b2b import record_b2b_receiver_proof_event
+
+                record_b2b_receiver_proof_event(
+                    envelope=decision.envelope,
+                    receiver_profile=str(getattr(policy, "profile_key", None) or getattr(decision.envelope, "to_key", None) or ""),
+                )
+            except Exception:
+                logger.debug("[%s] Failed to record Telegram B2B receiver proof event", self.name, exc_info=True)
+            logger.info(
+                "[%s] B2B_RECEIVER_PROOF proof=accepted source=telegram_gateway_dispatch trace_id=%s receiver_profile=%s from=%s to=%s bot=%s",
+                self.name,
+                getattr(decision.envelope, "trace_id", None) or getattr(decision.envelope, "id", None),
+                getattr(policy, "profile_key", None) or getattr(decision.envelope, "to_key", None),
+                getattr(decision.envelope, "from_key", None),
+                getattr(decision.envelope, "to_key", None),
+                getattr(source, "bot_username", None) or getattr(source, "bot_id", None),
+            )
         await super().handle_message(event)
 
     async def send_bot_to_bot_reply(

@@ -12,7 +12,8 @@ Repo docs remain authoritative if this page drifts.
 - Telegram B2B hardening predecessor phase is locally implemented and committed at `6b210c8e1`.
 - Repeated live Ada B2B smokes returned `processing_proof=reply_received`.
 - The second live arbitrary-topic smoke returned a reply `payload_hash`, proving rich reply hash is live.
-- The remaining successor-phase gap is receiver-side acceptance proof discovery: live output still showed `receiver_processing_proof=missing` from the sender/root profile lookup.
+- The rollout implementation now makes Ada receiver-side acceptance proof discoverable from receiver-owned local gateway log/state evidence for the supplied latest trace.
+- Fresh post-change live smoke and multi-profile Ada/Makeda/Adila closeout were not run in this implementation checkpoint; until then the live rollout verdict remains PARTIAL for the full target profile set.
 
 ## Canonical repo docs
 
@@ -48,6 +49,16 @@ Make receiver proof discovery reliable enough that live operator output can show
   }
 }
 ```
+
+## Receiver evidence sources
+
+The rollout implementation checks receiver-owned local profile homes only. Accepted proof can come from:
+
+- `state/b2b_receiver_proofs.jsonl` structured receiver event with exact trace/profile match;
+- structured receiver gateway log evidence with a returned `line_hash`, not a raw line;
+- receiver `state.db` message content that parses as a B2B envelope for the receiver profile and exact trace/root.
+
+Returned evidence remains sanitized: `source`, `trace_id`, optional `timestamp`, and log `line_hash` only.
 
 ## Required next-session discipline
 
