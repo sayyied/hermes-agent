@@ -178,7 +178,7 @@ Implemented on 2026-06-30:
 - Receiver gateways now append a minimal profile-local structured event (`state/b2b_receiver_proofs.jsonl`) at accepted dispatch; the event includes only schema/proof/trace/profile/source/timestamp and no payload/config/secret values.
 - Invalid or traversal profile keys return `not_checked`; missing proof remains `missing`.
 
-Redacted source audit for the latest supplied Ada trace found sanitized Ada gateway-log proof and receiver `state.db` proof. Fresh live smokes for Ada, Makeda, and Adila then returned `reply_received`, reply `payload_hash`, `receiver_processing_proof=accepted`, and ledger `fallback.used=false`. No live gateway was restarted or reloaded in this phase.
+Redacted source audit for the latest supplied Ada trace found sanitized Ada gateway-log proof and receiver `state.db` proof. Fresh live smokes for Ada, Makeda, Amara, Shifa, Lakshmi, and Adila then returned `reply_received`, reply `payload_hash`, `receiver_processing_proof=accepted`, and ledger `fallback.used=false`. No live gateway was restarted or reloaded in this phase.
 
 ## Acceptance criteria
 
