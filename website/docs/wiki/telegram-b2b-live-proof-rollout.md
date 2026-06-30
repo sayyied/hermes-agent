@@ -12,8 +12,8 @@ Repo docs remain authoritative if this page drifts.
 - Telegram B2B hardening predecessor phase is locally implemented and committed at `6b210c8e1`.
 - Repeated live Ada B2B smokes returned `processing_proof=reply_received`.
 - The second live arbitrary-topic smoke returned a reply `payload_hash`, proving rich reply hash is live.
-- The rollout implementation now makes Ada receiver-side acceptance proof discoverable from receiver-owned local gateway log/state evidence for the supplied latest trace.
-- Fresh post-change live smoke and multi-profile Ada/Makeda/Adila closeout were not run in this implementation checkpoint; until then the live rollout verdict remains PARTIAL for the full target profile set.
+- The rollout implementation makes receiver-side acceptance proof discoverable from receiver-owned local gateway log/state evidence.
+- Final live closeout passed for Ada, Makeda, and Adila: each returned `reply_received`, reply `payload_hash`, `receiver_processing_proof=accepted`, and ledger `fallback.used=false`.
 
 ## Canonical repo docs
 
@@ -70,6 +70,14 @@ Returned evidence remains sanitized: `source`, `trace_id`, optional `timestamp`,
 - If live B2B works but receiver proof remains `missing`, report PARTIAL, not PASS.
 
 ## Verification checklist
+
+Final live smoke matrix:
+
+| Profile | Request trace | Reply trace | Receiver proof | Reply hash | Fallback |
+|---|---|---|---|---|---|
+| Ada | `adf0139b1e7a41b0a73b074cda6e40d0` | `2187914051c84a7ca1d30762ce2b0a71` | `accepted` | `sha256:a757020f9c86d91c1bcbefa97809885b3834503647bbc2023f57210a7abc5352` | `used=false` |
+| Makeda | `32d5443b6a294900985063c6cf017338` | `12a1c7820fe14d5099e3f1162346d9d2` | `accepted` | `sha256:748262a60a1927d4f35ea3c03b00ce8836f825952e2d9412d62e2a2fc4af14cb` | `used=false` |
+| Adila | `88fa75bea98c4d179daa8100e42c1518` | `621a8178aaf14b3bac2c177b4b18dc66` | `accepted` | `sha256:92977c209522842be30028cd3c7bf29c2117aa64e373b81e0cc702ec455a517a` | `used=false` |
 
 - Targeted B2B tests pass.
 - `py_compile` passes.

@@ -5,7 +5,7 @@ description: "Successor phase plan for turning Telegram B2B hardening into profi
 
 # Phase Plan: Telegram B2B Live Proof Rollout
 
-Phase status: **IMPLEMENTED / LOCAL PROOF PASS / LIVE CLOSEOUT PARTIAL**
+Phase status: **PASS / LIVE PROOF VERIFIED**
 Date: 2026-06-29
 Implementation date: 2026-06-30
 Predecessor commit: `6b210c8e1 feat: harden telegram b2b consultations`
@@ -79,7 +79,7 @@ Gateway restart/reload is an explicit operator side effect. If live profile gate
 | Rich reply payload hash live | VERIFIED baseline | `build_b2b_reply()`, parser hash validation | repeated Ada smoke produced reply `payload_hash` |
 | Receiver proof lookup | IMPLEMENTED | `_lookup_b2b_receiver_proof()` | synthetic log/state/event tests pass; Ada historical trace now classifies `accepted` |
 | Receiver evidence discovery | VERIFIED | local profile path/state/log audit; no secrets | source classes only: profile gateway log, profile `state.db`, optional receiver proof JSONL |
-| Receiver proof accepted live | PARTIAL | proof lookup and structured receiver-side event | Ada historical live trace classifies `accepted`; fresh post-change live smoke not run; Makeda/Adila trace rows not proven in this phase |
+| Receiver proof accepted live | VERIFIED | proof lookup and structured receiver-side event | Ada/Makeda/Adila live smokes returned `receiver_processing_proof=accepted`, `reply_received`, reply `payload_hash`, and ledger `fallback.used=false` |
 | Multi-profile closeout | REQUIRED | operator smoke matrix | Ada/Makeda/Adila rows with trace IDs, reply status, receiver proof status |
 | Fallback guard | VERIFIED baseline | `validate_b2b_fallback_marker()` | targeted tests |
 | Ledger redaction | VERIFIED baseline | `_record_b2b_consultation()` | unit tests + live ledger tail |
@@ -95,7 +95,7 @@ Receiver proof lookup now checks only receiver-owned local profile evidence unde
 | Receiver gateway log | `trace_id`, `timestamp`, `line_hash` | structured `B2B_RECEIVER_PROOF` line or legacy accepted-dispatch log with exact trace |
 | Receiver `state.db` | `trace_id`, `timestamp` | message content parses as a B2B envelope for the receiver and exact trace/root match |
 
-Redacted discovery for target trace `f03b89dbed67401fb5f87321e127225a` found Ada receiver-owned evidence in gateway log and `state.db`; Makeda and Adila profiles exist but do not contain that target trace. No raw log lines, local path details, tokens, env vars, bot tokens, API keys, authorization headers, credentials, or secrets are required for classification. Fresh post-change live smoke was not run in this implementation closeout, and no gateway restart/reload was performed.
+Redacted discovery for target trace `f03b89dbed67401fb5f87321e127225a` found Ada receiver-owned evidence in gateway log and `state.db`; the final live closeout then proved Ada, Makeda, and Adila with fresh trace IDs, `reply_received`, reply `payload_hash`, `receiver_processing_proof=accepted`, and ledger `fallback.used=false`. No raw log lines, local path details, tokens, env vars, bot tokens, API keys, authorization headers, credentials, or secrets are required for classification. No gateway restart/reload was performed.
 
 ## Acceptance-to-verification map
 

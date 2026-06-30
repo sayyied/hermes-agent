@@ -801,6 +801,16 @@ def cmd_send(args: argparse.Namespace) -> None:
                 timeout_seconds=wait_reply_seconds,
                 since=wait_started_at,
             )
+            # Receiver proof can arrive after the transport send returns. Recheck
+            # after the reply/timeout wait window so live JSON does not freeze a
+            # race-created early ``missing`` classification.
+            refreshed_receiver_proof = _lookup_b2b_receiver_proof(
+                str(b2b_meta.get("envelope_trace_id") or ""),
+                str(b2b_meta.get("target_profile") or ""),
+            )
+            if refreshed_receiver_proof.get("receiver_processing_proof") == "accepted":
+                receiver_proof = refreshed_receiver_proof
+                payload.update(receiver_proof)
             if reply:
                 payload["processing_proof"] = "reply_received"
                 payload["b2b_reply"] = reply

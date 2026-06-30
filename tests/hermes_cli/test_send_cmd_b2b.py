@@ -356,6 +356,78 @@ def test_cmd_send_timeout_records_receiver_proof_and_no_fallback(tmp_path, monke
     assert ledger["fallback"] == {"reason": None, "session_id": None, "used": False}
 
 
+def test_cmd_send_refreshes_receiver_proof_after_reply_wait(tmp_path, monkeypatch, capsys):
+    import json
+    import pytest
+    from hermes_cli.send_cmd import cmd_send
+
+    home = tmp_path / "home"
+    (home / "profiles" / "ada" / "state").mkdir(parents=True)
+    root_cfg = {
+        "gateway": {"platforms": {"telegram": {"enabled": True, "token": "dummy-token", "extra": {"bot_to_bot": {"enabled": True, "profile_key": "sayeeda", "trusted_bots": {"ada": {"username": "@ada_engineering_bot", "profile": "ada", "allow_outbound": True}}}}}}}
+    }
+    ada_cfg = {"gateway": {"platforms": {"telegram": {"extra": {"bot_to_bot": {"trusted_bots": {"sayeeda": {"username": "@sayy_herm_bot", "profile": "sayeeda", "allow_inbound": True}}}}}}}}
+    (home / "config.yaml").write_text(yaml.safe_dump(root_cfg), encoding="utf-8")
+    (home / "profiles" / "ada" / "config.yaml").write_text(yaml.safe_dump(ada_cfg), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr("tools.send_message_tool.send_message_tool", lambda _args: json.dumps({"success": True, "message_id": "999"}))
+
+    def _fake_poll(*, trace_id, from_profile, timeout_seconds, since, poll_interval=1.0):
+        event = {
+            "schema": "hermes_b2b_receiver_proof_v1",
+            "proof": "accepted",
+            "trace_id": trace_id,
+            "receiver_profile": "ada",
+            "source": "telegram_gateway_dispatch",
+            "timestamp": "2026-06-30T02:06:21Z",
+        }
+        proof_path = home / "profiles" / "ada" / "state" / "b2b_receiver_proofs.jsonl"
+        proof_path.write_text(json.dumps(event) + "\n", encoding="utf-8")
+        return {
+            "session_id": "sess-live",
+            "message_id": 42,
+            "reply_trace_id": "reply-live",
+            "root_trace_id": trace_id,
+            "from_profile": "ada",
+            "to_profile": from_profile,
+            "payload": "B2B_LIVE_PROOF_ROLLOUT_OK",
+            "payload_hash": "sha256:replyhash",
+        }
+
+    monkeypatch.setattr("hermes_cli.send_cmd._poll_b2b_reply", _fake_poll)
+    args = argparse.Namespace(
+        list_targets=False,
+        to="telegram:@ada_engineering_bot",
+        message="live path first",
+        file=None,
+        subject=None,
+        b2b_envelope=True,
+        to_profile="ada",
+        from_profile="sayeeda",
+        from_bot_username=None,
+        purpose="refresh-proof-test",
+        requires_reply=True,
+        wait_reply_seconds=1,
+        ttl_seconds=60,
+        parent_trace_id=None,
+        reply_to=None,
+        json=True,
+        quiet=False,
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        cmd_send(args)
+
+    assert exc.value.code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["processing_proof"] == "reply_received"
+    assert payload["receiver_processing_proof"] == "accepted"
+    assert payload["receiver_evidence"]["source"] == "state_db"
+    ledger = json.loads((home / "state" / "b2b_consultations.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert ledger["receiver_processing_proof"] == "accepted"
+    assert ledger["fallback"]["used"] is False
+
+
 def test_fallback_marker_requires_timeout_or_error():
     from hermes_cli.send_cmd import validate_b2b_fallback_marker
     import pytest

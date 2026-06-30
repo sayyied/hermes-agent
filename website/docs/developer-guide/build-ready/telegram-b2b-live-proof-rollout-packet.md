@@ -5,7 +5,7 @@ description: "Implementation packet for receiver-side proof discovery and multi-
 
 # Build-Ready Packet: Telegram B2B Live Proof Rollout
 
-Packet status: **IMPLEMENTED / LOCAL PROOF PASS / LIVE CLOSEOUT PARTIAL**
+Packet status: **PASS / LIVE PROOF VERIFIED**
 Date: 2026-06-29
 Implementation date: 2026-06-30
 Predecessor phase: Telegram B2B Consultation Hardening
@@ -178,7 +178,7 @@ Implemented on 2026-06-30:
 - Receiver gateways now append a minimal profile-local structured event (`state/b2b_receiver_proofs.jsonl`) at accepted dispatch; the event includes only schema/proof/trace/profile/source/timestamp and no payload/config/secret values.
 - Invalid or traversal profile keys return `not_checked`; missing proof remains `missing`.
 
-Redacted source audit for the latest supplied Ada trace found sanitized Ada gateway-log proof and receiver `state.db` proof; Makeda and Adila profiles did not contain that specific trace. No live gateway was restarted or reloaded in this phase. A fresh live smoke remains an operator closeout step if Travis authorizes live bot use.
+Redacted source audit for the latest supplied Ada trace found sanitized Ada gateway-log proof and receiver `state.db` proof. Fresh live smokes for Ada, Makeda, and Adila then returned `reply_received`, reply `payload_hash`, `receiver_processing_proof=accepted`, and ledger `fallback.used=false`. No live gateway was restarted or reloaded in this phase.
 
 ## Acceptance criteria
 
@@ -188,10 +188,10 @@ Redacted source audit for the latest supplied Ada trace found sanitized Ada gate
 - [x] `_lookup_b2b_receiver_proof()` rejects invalid/traversal profile keys as `not_checked`.
 - [x] Missing receiver evidence remains `missing`, not a crash.
 - [x] B2B targeted tests remain green.
-- [ ] Live Ada smoke returns `processing_proof=reply_received` and reply `payload_hash` when live tests are authorized.
-- [ ] At least one live smoke returns `receiver_processing_proof=accepted`, or the phase is closed as PARTIAL with an exact operational blocker.
+- [x] Live Ada smoke returns `processing_proof=reply_received` and reply `payload_hash` when live tests are authorized.
+- [x] At least one live smoke returns `receiver_processing_proof=accepted`, or the phase is closed as PARTIAL with an exact operational blocker.
 - [x] Ledger appends redacted entries with `fallback.used=false` for synthetic send/timeout coverage.
-- [ ] Ledger appends redacted entries with `fallback.used=false` for live smokes.
+- [x] Ledger appends redacted entries with `fallback.used=false` for live smokes.
 - [x] `npm run build` succeeds if docs/sidebars changed.
 - [x] No gateway restart/systemd/cron/provider/config mutation occurs without explicit Travis authorization.
 
