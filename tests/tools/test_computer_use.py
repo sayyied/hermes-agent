@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import json
 import os
-import sys
 from typing import Any, Dict, List
 from unittest.mock import MagicMock, patch
 
@@ -109,11 +108,13 @@ class TestRegistration:
         assert entry.toolset == "computer_use"
         assert entry.schema["name"] == "computer_use"
 
-    def test_check_fn_is_false_on_linux(self):
+    def test_check_fn_follows_cua_driver_availability(self):
         import tools.computer_use_tool  # noqa: F401
         from tools.registry import registry
         entry = registry._tools["computer_use"]
-        if sys.platform != "darwin":
+        with patch("tools.computer_use.cua_backend.cua_driver_binary_available", return_value=True):
+            assert entry.check_fn() is True
+        with patch("tools.computer_use.cua_backend.cua_driver_binary_available", return_value=False):
             assert entry.check_fn() is False
 
 

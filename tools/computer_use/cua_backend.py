@@ -1,4 +1,4 @@
-"""Cua-driver backend (macOS only).
+"""Cua-driver backend for cross-platform desktop control.
 
 Speaks MCP over stdio to `cua-driver`. The Python `mcp` SDK is async, so we
 run a dedicated asyncio event loop on a background thread and marshal sync
@@ -123,6 +123,114 @@ def _parse_elements_from_tree(markdown: str) -> List[UIElement]:
             label=label,
             bounds=(0, 0, 0, 0),
         ))
+    return elements
+
+
+_LINUX_APP_ALIASES = {
+    "chrome": {"chrome", "google chrome", "chromium"},
+    "google chrome": {"chrome", "google chrome", "chromium"},
+    "chromium": {"chrome", "google chrome", "chromium"},
+    "telegram": {"telegram", "telegram-desktop"},
+    "obsidian": {"obsidian"},
+}
+
+
+def _read_proc_comm(pid: int) -> str:
+    """Best-effort Linux process name for a window PID."""
+    if sys.platform != "linux" or not pid:
+        return ""
+    try:
+        return (open(f"/proc/{pid}/comm", encoding="utf-8", errors="ignore").read() or "").strip()
+    except Exception:
+        return ""
+
+
+def _display_app_name(pid: int, title: str, app_name: str = "") -> str:
+    """Return a human-usable app name for a cua-driver window record."""
+    if app_name:
+        return app_name
+    proc = _read_proc_comm(pid)
+    proc_l = proc.lower()
+    if proc_l in {"chrome", "chromium", "google-chrome", "google-chrome-stable"}:
+        return "Google Chrome"
+    if proc_l in {"telegram-desktop", "telegram"}:
+        return "Telegram"
+    if proc:
+        return proc
+    # Linux list_windows may omit app_name; Chrome titles often end in
+    # " - Google Chrome", which is better than returning an empty app.
+    if " - " in title:
+        tail = title.rsplit(" - ", 1)[-1].strip()
+        if tail:
+            return tail
+    return title or "Window"
+
+
+def _normalize_match_text(value: str) -> str:
+    return re.sub(r"\s+", " ", (value or "").replace("-", " ").replace("_", " ").lower()).strip()
+
+
+def _window_match_score(window: Dict[str, Any], query: str) -> int:
+    """Score how well a window matches an app/title query; 0 means no match."""
+    q = _normalize_match_text(query)
+    if not q:
+        return 0
+    aliases = {_normalize_match_text(a) for a in _LINUX_APP_ALIASES.get(q, {q})}
+    fields = [window.get("app_name", ""), window.get("process_name", ""), window.get("app", "")]
+    # On Linux, cua-driver 0.6.x often omits app_name; Hermes synthesizes it
+    # from /proc and title, so title matching is useful. If the driver supplied
+    # a real app_name, preserve stricter matching so localized app names do not
+    # accidentally match an English window title (e.g. Calculator vs 計算機).
+    if not window.get("app_name_provided"):
+        fields.append(window.get("title", ""))
+    normalized_fields = [_normalize_match_text(f) for f in fields if f]
+    best = 0
+    for alias in aliases:
+        for field in normalized_fields:
+            if not field:
+                continue
+            if field == alias:
+                best = max(best, 100)
+            elif field.endswith(f" {alias}") or field.startswith(f"{alias} "):
+                best = max(best, 85)
+            elif alias in field:
+                best = max(best, 70)
+            elif all(part in field for part in alias.split()):
+                best = max(best, 55)
+    return best
+
+
+def _structured_element_to_ui(e: Dict[str, Any], app: str = "", pid: int = 0, window_id: int = 0) -> UIElement:
+    frame = e.get("frame") or {}
+    bounds = (
+        int(frame.get("x", 0) or 0),
+        int(frame.get("y", 0) or 0),
+        int(frame.get("w", 0) or 0),
+        int(frame.get("h", 0) or 0),
+    )
+    return UIElement(
+        index=int(e.get("element_index", 0) or 0),
+        role=str(e.get("role", "") or ""),
+        label=str(e.get("label", "") or ""),
+        bounds=bounds,
+        app=app,
+        pid=pid,
+        window_id=window_id,
+        attributes={k: v for k, v in e.items() if k not in {"element_index", "role", "label", "frame"}},
+    )
+
+
+def _elements_from_structured(sc: Dict[str, Any], app: str, pid: int, window_id: int) -> List[UIElement]:
+    raw_elements = sc.get("elements") if isinstance(sc, dict) else None
+    if not isinstance(raw_elements, list):
+        return []
+    elements = []
+    for e in raw_elements:
+        if isinstance(e, dict):
+            try:
+                elements.append(_structured_element_to_ui(e, app=app, pid=pid, window_id=window_id))
+            except Exception:
+                continue
     return elements
 
 
@@ -397,7 +505,7 @@ def _extract_tool_result(mcp_result: Any) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 class CuaDriverBackend(ComputerUseBackend):
-    """Default computer-use backend. macOS-only via cua-driver MCP."""
+    """Default computer-use backend via cua-driver MCP."""
 
     def __init__(self) -> None:
         self._bridge = _AsyncBridge()
@@ -418,115 +526,141 @@ class CuaDriverBackend(ComputerUseBackend):
             self._bridge.stop()
 
     def is_available(self) -> bool:
-        if not _is_macos():
-            return False
         return cua_driver_binary_available()
 
     # ── Capture ────────────────────────────────────────────────────
-    def capture(self, mode: str = "som", app: Optional[str] = None) -> CaptureResult:
-        """Capture the frontmost on-screen window (optionally filtered by app name).
-
-        Maps hermes `capture(mode, app)` → cua-driver `list_windows` +
-        `get_window_state` (ax/som) or `screenshot` (vision).
-        """
-        # Step 1: enumerate on-screen windows to find target pid/window_id.
+    def _list_windows(self) -> List[Dict[str, Any]]:
+        """Return normalized on-screen windows from cua-driver."""
         lw_out = self._session.call_tool("list_windows", {"on_screen_only": True})
-
-        # Prefer structuredContent.windows (MCP 2024-11-05+); fall back to
-        # text-line parsing for older cua-driver builds.
         sc = lw_out.get("structuredContent") or {}
         raw_windows = sc.get("windows") if sc else None
+        windows: List[Dict[str, Any]] = []
         if raw_windows:
-            windows = [
-                {
-                    "app_name": w.get("app_name", ""),
-                    "pid": int(w["pid"]),
-                    "window_id": int(w["window_id"]),
-                    "off_screen": not w.get("is_on_screen", True),
-                    "title": w.get("title", ""),
-                    "z_index": w.get("z_index", 0),
-                }
-                for w in raw_windows
-            ]
-            # Sort by z_index descending (lowest z_index = frontmost on macOS).
+            for w in raw_windows:
+                try:
+                    pid = int(w["pid"])
+                    title = str(w.get("title", "") or "")
+                    process_name = _read_proc_comm(pid)
+                    provided_app_name = str(w.get("app_name", "") or "")
+                    app_name = _display_app_name(pid, title, provided_app_name)
+                    windows.append({
+                        "app_name": app_name,
+                        "app": app_name,
+                        "process_name": process_name,
+                        "pid": pid,
+                        "window_id": int(w["window_id"]),
+                        "off_screen": not w.get("is_on_screen", True),
+                        "title": title,
+                        "app_name_provided": bool(provided_app_name),
+                        "z_index": int(w.get("z_index", 0) or 0),
+                        "x": int(w.get("x", 0) or 0),
+                        "y": int(w.get("y", 0) or 0),
+                        "width": int(w.get("width", 0) or 0),
+                        "height": int(w.get("height", 0) or 0),
+                    })
+                except Exception:
+                    continue
             windows.sort(key=lambda w: w["z_index"])
         else:
             raw_text = lw_out["data"] if isinstance(lw_out["data"], str) else ""
             windows = _parse_windows_from_text(raw_text)
+            for w in windows:
+                title = str(w.get("title", "") or "")
+                pid = int(w.get("pid", 0) or 0)
+                process_name = _read_proc_comm(pid)
+                provided_app_name = str(w.get("app_name", "") or "")
+                app_name = _display_app_name(pid, title, provided_app_name)
+                w.update({"app_name": app_name, "app": app_name, "process_name": process_name, "app_name_provided": bool(provided_app_name)})
+        return windows
 
+    def _select_window(self, windows: List[Dict[str, Any]], app: Optional[str]) -> Tuple[Optional[Dict[str, Any]], str]:
         if not windows:
-            return CaptureResult(mode=mode, width=0, height=0, png_b64=None,
-                                 elements=[], app="", window_title="", png_bytes_len=0)
-
-        # Filter by app name (case-insensitive substring) if requested.
-        # When the filter matches nothing, surface that explicitly instead of
-        # silently capturing the frontmost window — on macOS the `app_name`
-        # returned by list_windows is the localized name (e.g. "計算機"), so
-        # `app="Calculator"` legitimately matches no windows on a non-English
-        # system and the caller needs to retry with the localized name.
+            return None, ""
         if app:
-            app_lower = app.lower()
-            filtered = [w for w in windows if app_lower in w["app_name"].lower()]
-            if not filtered:
-                return CaptureResult(
-                    mode=mode, width=0, height=0, png_b64=None,
-                    elements=[], app="",
-                    window_title=(
-                        f"<no on-screen window matched app={app!r}; "
-                        f"call list_apps to see available app names "
-                        f"(macOS reports localized names, e.g. '計算機' "
-                        f"instead of 'Calculator')>"
-                    ),
-                    png_bytes_len=0,
+            scored = [(_window_match_score(w, app), idx, w) for idx, w in enumerate(windows)]
+            scored = [item for item in scored if item[0] > 0]
+            if not scored:
+                suggestions = []
+                for w in windows[:10]:
+                    label = w.get("app_name") or w.get("title") or str(w.get("pid", ""))
+                    title = w.get("title", "")
+                    suggestions.append(f"{label}" + (f" — {title}" if title and title != label else ""))
+                msg = (
+                    f"<no on-screen window matched app={app!r}; call list_apps to see available app/window names; "
+                    "available windows: "
+                    + "; ".join(suggestions)
+                    + ">"
                 )
-            windows = filtered
+                return None, msg
+            scored.sort(key=lambda item: (-item[0], item[1]))
+            return scored[0][2], ""
+        return next((w for w in windows if not w.get("off_screen")), windows[0]), ""
 
-        # Pick first on-screen window (sorted by z_index / z-order above).
-        target = next((w for w in windows if not w["off_screen"]), windows[0])
-        self._active_pid = target["pid"]
-        self._active_window_id = target["window_id"]
-        app_name = target["app_name"]
-        # Record the resolved app name so capture_after= follow-ups can re-target
-        # the same app rather than falling back to the frontmost window.
+    def capture(self, mode: str = "som", app: Optional[str] = None) -> CaptureResult:
+        """Capture the frontmost on-screen window (optionally filtered by app/title)."""
+        windows = self._list_windows()
+        target, error_title = self._select_window(windows, app)
+        if not target:
+            return CaptureResult(mode=mode, width=0, height=0, png_b64=None,
+                                 elements=[], app="", window_title=error_title, png_bytes_len=0)
+
+        self._active_pid = int(target["pid"])
+        self._active_window_id = int(target["window_id"])
+        app_name = str(target.get("app_name") or target.get("app") or "")
         if app or not self._last_app:
             self._last_app = app_name
 
-        # Step 2: capture.
         png_b64: Optional[str] = None
         elements: List[UIElement] = []
-        width = height = 0
-        window_title = ""
+        width = int(target.get("width", 0) or 0)
+        height = int(target.get("height", 0) or 0)
+        window_title = str(target.get("title", "") or "")
 
-        if mode == "vision":
-            # screenshot tool: just the PNG, no AX walk.
-            sc_out = self._session.call_tool(
-                "screenshot",
-                {"window_id": self._active_window_id, "format": "jpeg", "quality": 85},
-            )
-            if sc_out["images"]:
-                png_b64 = sc_out["images"][0]
-        else:
-            # get_window_state: AX tree + optional screenshot.
-            gws_out = self._session.call_tool(
-                "get_window_state",
-                {"pid": self._active_pid, "window_id": self._active_window_id},
-            )
-            text = gws_out["data"] if isinstance(gws_out["data"], str) else ""
-            summary, tree = _split_tree_text(text)
+        # cua-driver 0.6.x removed the old `screenshot` MCP tool. The stable
+        # cross-platform screenshot path is get_window_state, which returns both
+        # structured AT-SPI/UIA/AX elements and an image. Use it for all modes;
+        # ax mode simply omits the image from the final CaptureResult.
+        gws_out = self._session.call_tool(
+            "get_window_state",
+            {"pid": self._active_pid, "window_id": self._active_window_id},
+        )
+        gws_sc = gws_out.get("structuredContent") or {}
+        text = gws_out["data"] if isinstance(gws_out["data"], str) else ""
+        summary, tree = _split_tree_text(text)
 
-            # Parse element count from summary e.g. "✅ AppName — 42 elements, turn 3..."
-            m = re.search(r'(\d+)\s+elements?', summary)
-            if tree and not gws_out["images"]:
-                # ax mode — no screenshot
-                elements = _parse_elements_from_tree(tree)
-            elif gws_out["images"]:
-                png_b64 = gws_out["images"][0]
-                elements = _parse_elements_from_tree(tree)
+        structured_elements = _elements_from_structured(gws_sc, app=app_name, pid=self._active_pid, window_id=self._active_window_id)
+        elements = structured_elements or _parse_elements_from_tree(tree)
+        if gws_sc.get("screenshot_width") and gws_sc.get("screenshot_height"):
+            width = int(gws_sc.get("screenshot_width") or width)
+            height = int(gws_sc.get("screenshot_height") or height)
+        if gws_out["images"] and mode != "ax":
+            png_b64 = gws_out["images"][0]
 
-            # Extract window title from the AX tree first AXWindow line.
-            wt = re.search(r'AXWindow\s+"([^"]+)"', tree)
-            if wt:
-                window_title = wt.group(1)
+        wt = re.search(r'(?:AXWindow|frame)\s+"([^"]+)"', tree)
+        if wt:
+            window_title = wt.group(1)
+
+        # If get_window_state returns no image for a future driver/platform,
+        # fall back to the explicit zoom capture tool over the whole window.
+        if mode != "ax" and not png_b64:
+            try:
+                zoom_out = self._session.call_tool(
+                    "zoom",
+                    {
+                        "window_id": self._active_window_id,
+                        "x1": 0,
+                        "y1": 0,
+                        "x2": max(1, width or int(target.get("width", 0) or 0)),
+                        "y2": max(1, height or int(target.get("height", 0) or 0)),
+                    },
+                )
+                if zoom_out["images"]:
+                    png_b64 = zoom_out["images"][0]
+                    zsc = zoom_out.get("structuredContent") or {}
+                    width = int(zsc.get("width") or width or 0)
+                    height = int(zsc.get("height") or height or 0)
+            except Exception as e:
+                logger.debug("cua-driver zoom fallback failed: %s", e)
 
         png_bytes_len = 0
         if png_b64:
@@ -696,71 +830,46 @@ class CuaDriverBackend(ComputerUseBackend):
 
     # ── Introspection ──────────────────────────────────────────────
     def list_apps(self) -> List[Dict[str, Any]]:
-        out = self._session.call_tool("list_apps", {})
-        data = out["data"]
-        if isinstance(data, list):
-            return data
-        if isinstance(data, dict):
-            return data.get("apps", [])
-        # list_apps returns plain text — parse app lines.
-        if isinstance(data, str):
-            apps = []
-            for line in data.splitlines():
-                m = re.search(r'(.+?)\s+\(pid\s+(\d+)\)', line)
-                if m:
-                    apps.append({"name": m.group(1).strip(), "pid": int(m.group(2))})
-            return apps
-        return []
+        """Return clean, user-facing visible windows/apps.
+
+        On Linux the raw cua-driver list_apps surface includes hundreds of
+        kernel/system processes. For agent use, the useful default is visible
+        windows with process/window metadata.
+        """
+        windows = self._list_windows()
+        apps: List[Dict[str, Any]] = []
+        seen = set()
+        for w in windows:
+            key = (w.get("app_name"), w.get("pid"), w.get("window_id"), w.get("title"))
+            if key in seen:
+                continue
+            seen.add(key)
+            apps.append({
+                "name": w.get("app_name") or w.get("title") or "Window",
+                "pid": w.get("pid"),
+                "window_id": w.get("window_id"),
+                "title": w.get("title", ""),
+                "process_name": w.get("process_name", ""),
+                "visible": not bool(w.get("off_screen")),
+                "bounds": [w.get("x", 0), w.get("y", 0), w.get("width", 0), w.get("height", 0)],
+            })
+        return apps
 
     def focus_app(self, app: str, raise_window: bool = False) -> ActionResult:
-        """Target an app for subsequent actions without stealing system focus.
-
-        cua-driver background-automation never needs to bring a window to the
-        front: capture(app=...) already selects the right window via
-        list_windows. We implement focus_app as a pure window-selector —
-        enumerate on-screen windows, find the best match for *app*, and store
-        its pid/window_id so that subsequent click/type calls hit the right
-        process.
-
-        raise_window=True is intentionally ignored: stealing the user's focus
-        is exactly what this backend is designed to avoid.
-        """
-        lw_out = self._session.call_tool("list_windows", {"on_screen_only": True})
-        sc = lw_out.get("structuredContent") or {}
-        raw_windows = sc.get("windows") if sc else None
-        if raw_windows:
-            windows = [
-                {
-                    "app_name": w.get("app_name", ""),
-                    "pid": int(w["pid"]),
-                    "window_id": int(w["window_id"]),
-                    "z_index": w.get("z_index", 0),
-                }
-                for w in raw_windows
-            ]
-            windows.sort(key=lambda w: w["z_index"])
-        else:
-            raw_text = lw_out["data"] if isinstance(lw_out["data"], str) else ""
-            windows = _parse_windows_from_text(raw_text)
-
-        app_lower = app.lower()
-        matched = [w for w in windows if app_lower in w["app_name"].lower()]
-        # Don't silently fall back to the frontmost window when the filter
-        # matches nothing — that hides the real failure (often a localized
-        # macOS app name mismatch, e.g. caller passed "Calculator" but
-        # list_windows returns "計算機").
-        target = matched[0] if matched else None
+        """Target an app/window for subsequent actions without stealing focus."""
+        windows = self._list_windows()
+        target, error = self._select_window(windows, app)
         if target:
-            self._active_pid = target["pid"]
-            self._active_window_id = target["window_id"]
-            self._last_app = target["app_name"]  # preserve for capture_after= follow-ups
+            self._active_pid = int(target["pid"])
+            self._active_window_id = int(target["window_id"])
+            app_name = str(target.get("app_name") or target.get("app") or "")
+            self._last_app = app_name
             return ActionResult(
                 ok=True, action="focus_app",
-                message=f"Targeted {target['app_name']} (pid {self._active_pid}, "
-                        f"window {self._active_window_id}) without raising window.",
+                message=f"Targeted {app_name} (pid {self._active_pid}, window {self._active_window_id}) without raising window.",
+                meta={"window_title": target.get("title", ""), "raise_window_ignored": bool(raise_window)},
             )
-        return ActionResult(ok=False, action="focus_app",
-                            message=f"No on-screen window found for app '{app}'.")
+        return ActionResult(ok=False, action="focus_app", message=error or f"No on-screen window found for app '{app}'.")
 
     # ── Internal ───────────────────────────────────────────────────
     def _action(self, name: str, args: Dict[str, Any]) -> ActionResult:

@@ -117,6 +117,13 @@ class TestResolveCommand:
         assert topic.name == "topic"
         assert "topic" in GATEWAY_KNOWN_COMMANDS
 
+    def test_learn_resolves_for_cli_and_gateway(self):
+        learn = resolve_command("learn")
+        assert learn is not None
+        assert learn.name == "learn"
+        assert learn.args_hint.startswith("<")
+        assert "learn" in GATEWAY_KNOWN_COMMANDS
+
     def test_leading_slash_stripped(self):
         assert resolve_command("/help").name == "help"
         assert resolve_command("/bg").name == "background"
@@ -252,6 +259,19 @@ class TestTelegramBotCommands:
         assert "background" in names
         assert "queue" in names
         assert "steer" in names
+        assert "learn" in names
+
+    def test_learn_survives_telegram_visible_menu_cap(self):
+        """Telegram gateway may cap setMyCommands below the Bot API limit.
+
+        /learn is an operator command, not a low-priority skill alias, so it
+        must remain visible even when the live gateway registers only the first
+        30 commands.
+        """
+        commands, hidden = telegram_menu_commands(max_commands=30)
+        names = [name for name, _ in commands]
+        assert hidden > 0
+        assert "learn" in names
 
     def test_hyphenated_codex_runtime_is_exposed_as_underscore_command(self):
         """Telegram autocomplete exposes /codex-runtime as /codex_runtime."""

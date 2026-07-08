@@ -7764,6 +7764,15 @@ class HermesCLI(CLIAgentSetupMixin, CLICommandsMixin):
                 self._reload_skills()
         elif canonical == "bundles":
             self._handle_bundles_command(cmd_original)
+        elif canonical == "learn":
+            parts = cmd_original.split(None, 1)
+            payload = parts[1].strip() if len(parts) > 1 else ""
+            if not payload:
+                _cprint("  Usage: /learn <what to learn from>")
+            else:
+                from agent.learn_command import build_learn_invocation_message
+                self._pending_input.put(build_learn_invocation_message(payload))
+                _cprint(f"  Learning task queued: {payload[:80]}{'...' if len(payload) > 80 else ''}")
         elif canonical == "browser":
             self._handle_browser_command(cmd_original)
         elif canonical == "plugins":

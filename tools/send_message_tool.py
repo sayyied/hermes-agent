@@ -973,11 +973,20 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
         from telegram import Bot
         from telegram.constants import ParseMode
 
+        # Telegram bot-to-bot envelopes are protocol text, not user-facing
+        # Markdown/HTML.  Sending them through Telegram formatting escapes the
+        # flat ``envelope: {...}`` line and receiver gateways quarantine the
+        # message as missing envelope fields.
+        _is_b2b_envelope = message.lstrip().startswith("Hermes-B2B v1\n")
+
         # Auto-detect HTML tags — if present, skip MarkdownV2 and send as HTML.
         # Inspired by github.com/ashaney — PR #1568.
-        _has_html = bool(re.search(r'<[a-zA-Z/][^>]*>', message))
+        _has_html = (not _is_b2b_envelope) and bool(re.search(r'<[a-zA-Z/][^>]*>', message))
 
-        if _has_html:
+        if _is_b2b_envelope:
+            formatted = message
+            send_parse_mode = None
+        elif _has_html:
             formatted = message
             send_parse_mode = ParseMode.HTML
         else:

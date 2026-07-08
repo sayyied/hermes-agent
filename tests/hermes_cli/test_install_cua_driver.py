@@ -4,8 +4,7 @@ The cua-driver upstream installer always pulls the latest release tag, so
 re-running it is the canonical upgrade path. ``install_cua_driver(upgrade=True)``
 must:
 
-* Be macOS-only — no-op silently on Linux/Windows so ``hermes update`` can
-  call it unconditionally without warning every non-macOS user.
+* Support Linux/macOS/Windows through the upstream cross-platform installer.
 * Re-run the installer even when the binary is already on PATH (this is the
   fix for the "we only pulled cua-driver once on enable" complaint).
 * Preserve original ``upgrade=False`` behaviour for the toolset-enable flow:
@@ -21,21 +20,31 @@ from unittest.mock import MagicMock, patch
 
 
 class TestInstallCuaDriverUpgrade:
-    def test_upgrade_on_non_macos_is_silent_noop(self):
+    def test_upgrade_on_linux_without_binary_runs_installer(self):
         from hermes_cli import tools_config
 
-        with patch.object(tools_config, "_print_warning") as warn, \
-             patch("platform.system", return_value="Linux"):
-            assert tools_config.install_cua_driver(upgrade=True) is False
-            warn.assert_not_called()
+        with patch("platform.system", return_value="Linux"), \
+             patch.object(tools_config.shutil, "which",
+                          side_effect=lambda n: "/usr/bin/curl" if n == "curl" else None), \
+             patch.object(tools_config, "_check_cua_driver_asset_for_arch",
+                          return_value=True), \
+             patch.object(tools_config, "_run_cua_driver_installer",
+                          return_value=True) as runner:
+            assert tools_config.install_cua_driver(upgrade=True) is True
+            runner.assert_called_once()
 
-    def test_non_upgrade_on_non_macos_warns(self):
+    def test_non_upgrade_on_linux_without_binary_runs_installer(self):
         from hermes_cli import tools_config
 
-        with patch.object(tools_config, "_print_warning") as warn, \
-             patch("platform.system", return_value="Linux"):
-            assert tools_config.install_cua_driver(upgrade=False) is False
-            warn.assert_called()
+        with patch("platform.system", return_value="Linux"), \
+             patch.object(tools_config.shutil, "which",
+                          side_effect=lambda n: "/usr/bin/curl" if n == "curl" else None), \
+             patch.object(tools_config, "_check_cua_driver_asset_for_arch",
+                          return_value=True), \
+             patch.object(tools_config, "_run_cua_driver_installer",
+                          return_value=True) as runner:
+            assert tools_config.install_cua_driver(upgrade=False) is True
+            runner.assert_called_once()
 
     def test_upgrade_on_macos_with_binary_runs_installer(self):
         from hermes_cli import tools_config

@@ -23,9 +23,11 @@ Design:
 - Frozen snapshot pattern: system prompt is stable, tool responses show live state
 """
 
+import hashlib
 import json
 import logging
 import os
+import sqlite3
 import tempfile
 import time
 from contextlib import contextmanager
@@ -404,7 +406,7 @@ class MemoryStore:
                 result["overflow_triggered"] = True
             if not overflow_ok and fallback_used:
                 result["overflow_fallback"] = True
-                result["overflow_warning"] = "Honcho unavailable; entries saved to local fallback storage."
+                result["overflow_warning"] = "Primary overflow backend unavailable; entries saved to local fallback storage."
             _log_memory_success(
                 "memory_add_success",
                 target,
@@ -425,8 +427,163 @@ class MemoryStore:
             logger.exception("Memory add failed for %s", target)
             return {"success": False, "error": f"Critical memory add failure: {e}"}
 
+    def _live_memory_provider(self) -> str:
+        """Return configured live memory provider from profile config.yaml."""
+        cfg = get_hermes_home() / "config.yaml"
+        if not cfg.exists():
+            return ""
+        in_memory = False
+        for line in cfg.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line and not line.startswith(" "):
+                in_memory = line.strip() == "memory:"
+                continue
+            if in_memory and line.startswith("  ") and line.strip().startswith("provider:"):
+                return line.split(":", 1)[1].strip().strip('"\'')
+        return ""
+
+    @staticmethod
+    def _cmc_stable_id(prefix: str, *parts: Any) -> str:
+        payload = "\x1f".join(str(p) for p in parts)
+        return f"{prefix}_{hashlib.sha256(payload.encode('utf-8')).hexdigest()[:24]}"
+
+    def _try_overflow_to_cmc(self, target: str) -> tuple[bool, str, list]:
+        """Move oldest entries to local CMC, then trim live markdown to ~50%."""
+        from datetime import datetime, timezone
+
+        entries = self._entries_for(target)
+        if len(entries) <= 1:
+            return False, "Not enough entries to overflow (keep at least one)", []
+        limit = self._char_limit(target)
+        target_chars = int(limit * 0.50)
+        current_chars = self._char_count(target)
+        if current_chars <= target_chars:
+            return False, "Already under target capacity", []
+
+        entries_to_move: List[str] = []
+        remaining = list(entries)
+        moved_chars = 0
+        while len(remaining) > 1:
+            if len(ENTRY_DELIMITER.join(remaining)) <= target_chars:
+                break
+            moved = remaining.pop(0)
+            entries_to_move.append(moved)
+            moved_chars += len(moved)
+        if not entries_to_move:
+            return False, "No entries selected to move", []
+
+        home = get_hermes_home()
+        cfg_path = home / "council_memory_core.json"
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            db_path = Path(str(cfg.get("db_path", "")))
+            if not db_path.exists():
+                return False, "CMC database unavailable", entries_to_move
+            now = datetime.now(timezone.utc).replace(microsecond=0)
+            ts = now.isoformat().replace("+00:00", "Z")
+            file_name = "MEMORY.md" if target == "memory" else "USER.md"
+            overflow_kind = "memory_md" if target == "memory" else "user_md"
+            profile_id = "default"
+            source_id = self._cmc_stable_id("source", "live_cmc_overflow", profile_id, file_name)
+            snapshot_hash = hashlib.sha256(ENTRY_DELIMITER.join(entries).encode("utf-8")).hexdigest()
+            snapshot_id = self._cmc_stable_id("snapshot", source_id, snapshot_hash)
+            session_id = self._cmc_stable_id("session", source_id, "live_overflow")
+            external_ref = f"hermes-profile://{profile_id}/{file_name}"
+            conn = sqlite3.connect(str(db_path), timeout=30)
+            try:
+                conn.execute("PRAGMA foreign_keys=OFF")
+                conn.execute(
+                    """
+                    INSERT INTO sources(source_id, source_type, display_name, external_ref, profile_id, overflow_kind, read_authority, write_authority, authority_level, health, last_sync_at, freshness_seconds, failure_reason, provenance_rules_json, privacy_policy_json, created_at, updated_at)
+                    VALUES (?, 'hermes_markdown_overflow', ?, ?, ?, ?, 'read_only', 'none', 'primary', 'healthy', ?, 0, NULL, ?, ?, ?, ?)
+                    ON CONFLICT(source_id) DO UPDATE SET health='healthy', last_sync_at=excluded.last_sync_at, updated_at=excluded.updated_at
+                    """,
+                    (
+                        source_id,
+                        f"Live Hermes {file_name} overflow ({profile_id})",
+                        external_ref,
+                        profile_id,
+                        overflow_kind,
+                        ts,
+                        json.dumps({"adapter": "hermes_memory_tool_cmc_overflow", "path_redacted": True, "trim_target": "50_percent"}),
+                        json.dumps({"raw_status_output_allowed": False, "profile_path_redacted": True}),
+                        ts,
+                        ts,
+                    ),
+                )
+                conn.execute(
+                    "INSERT OR IGNORE INTO source_snapshots(snapshot_id, source_id, snapshot_hash, snapshot_ref, captured_at, metadata_json) VALUES (?, ?, ?, ?, ?, ?)",
+                    (snapshot_id, source_id, snapshot_hash, external_ref, ts, json.dumps({"path_redacted": True, "live_overflow": True})),
+                )
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO sessions(session_id, source_id, external_ref, title, started_at, ended_at, status, privacy_class, metadata_json, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, 'closed', 'private', ?, ?, ?)
+                    """,
+                    (session_id, source_id, external_ref + "/overflow", f"Live {file_name} overflow", ts, ts, json.dumps({"path_redacted": True}), ts, ts),
+                )
+                previous_hash = None
+                for idx, entry in enumerate(entries_to_move):
+                    content_hash = hashlib.sha256(entry.encode("utf-8")).hexdigest()
+                    event_id = self._cmc_stable_id("event", source_id, content_hash, idx, ts)
+                    evidence_id = self._cmc_stable_id("evidence", event_id, content_hash)
+                    event_hash = hashlib.sha256(f"{event_id}:{content_hash}:{previous_hash or ''}".encode("utf-8")).hexdigest()
+                    source_pointer = f"hermes-profile://{profile_id}/{file_name}/overflow/{content_hash[:12]}"
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO raw_events(event_id, session_id, source_id, snapshot_id, speaker_actor_id, event_type, content, content_hash, occurred_at, ingested_at, visibility, privacy_class, source_pointer, line_start, line_end, byte_start, byte_end, provenance_json, write_status, previous_event_hash, event_hash, correlation_id, causation_id, schema_version)
+                        VALUES (?, ?, ?, ?, NULL, 'memory_block', ?, ?, ?, ?, 'private', 'private', ?, NULL, NULL, NULL, NULL, ?, 'committed', ?, ?, NULL, NULL, '1')
+                        """,
+                        (event_id, session_id, source_id, snapshot_id, entry, content_hash, ts, ts, source_pointer, json.dumps({"overflow_trim": True, "path_redacted": True, "file_basename": file_name}), previous_hash, event_hash),
+                    )
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO evidence_items(evidence_id, kind, source_id, raw_event_id, uri, locator_json, quote_text, content_hash, trust_score, privacy_class, observed_at, created_at)
+                        VALUES (?, 'memory_block', ?, ?, ?, ?, ?, ?, 0.75, 'private', ?, ?)
+                        """,
+                        (evidence_id, source_id, event_id, source_pointer, json.dumps({"path_redacted": True, "file_basename": file_name}), "Live CMC overflow memory block; raw content retained locally in raw_events.", content_hash, ts, ts),
+                    )
+                    edge_id = self._cmc_stable_id("edge", event_id, evidence_id, "supports")
+                    conn.execute(
+                        "INSERT OR IGNORE INTO provenance_edges(edge_id, from_type, from_id, to_type, to_id, relation_type, confidence, metadata_json, created_at) VALUES (?, 'raw_event', ?, 'evidence', ?, 'supports', 1.0, ?, ?)",
+                        (edge_id, event_id, evidence_id, json.dumps({"path_redacted": True}), ts),
+                    )
+                    previous_hash = event_hash
+                conn.commit()
+            finally:
+                conn.close()
+
+            self._set_entries(target, remaining)
+            self.save_to_disk(target)
+
+            log_path = home / "logs" / "cmc_trim_compaction.log"
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} | {file_name} | moved {len(entries_to_move)} entries ({moved_chars} chars) to CMC — trimmed to 50% | source_id={source_id} snapshot_id={snapshot_id}\n")
+            summary_path = home / "logs" / "cmc_overflow_summary.json"
+            try:
+                summary = json.loads(summary_path.read_text()) if summary_path.exists() else {}
+                summary["total_cmc_overflows"] = summary.get("total_cmc_overflows", 0) + 1
+                summary["entries_moved"] = summary.get("entries_moved", 0) + len(entries_to_move)
+                summary["last_overflow"] = {"timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "target": file_name, "entries": len(entries_to_move), "bytes": moved_chars, "source_id": source_id, "snapshot_id": snapshot_id}
+                summary_path.write_text(json.dumps(summary, indent=2))
+            except Exception:
+                pass
+            return True, "", entries_to_move
+        except Exception as e:
+            error_msg = str(e)
+            try:
+                failure_path = get_hermes_home() / "logs" / "cmc_trim_compaction_failures.log"
+                failure_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(failure_path, "a", encoding="utf-8") as f:
+                    f.write(f"{datetime.now().isoformat()} | {target.upper()}.md | {error_msg}\n")
+            except Exception as log_exc:
+                logger.debug("_try_overflow_to_cmc logging error: %s", log_exc)
+            return False, error_msg, entries_to_move
+
     def _try_overflow_to_honcho(self, target: str) -> tuple[bool, str, list]:
         """Move oldest entries to Honcho until the target file is near 50%."""
+        if self._live_memory_provider() == "council_memory_core":
+            return self._try_overflow_to_cmc(target)
         try:
             import requests
             from datetime import datetime

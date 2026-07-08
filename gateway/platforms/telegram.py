@@ -5584,7 +5584,11 @@ class TelegramAdapter(BasePlatformAdapter):
         return self._telegram_guest_mode() and self._message_mentions_bot(message)
 
     def _clean_bot_trigger_text(self, text: Optional[str]) -> Optional[str]:
-        if not text or not self._bot or not getattr(self._bot, "username", None):
+        if not text:
+            return text
+        if text.lstrip().startswith("Hermes-B2B v1\n"):
+            return text
+        if not self._bot or not getattr(self._bot, "username", None):
             return text
         username = re.escape(self._bot.username)
         cleaned = re.sub(rf"(?i)@{username}\b[,:\-]*\s*", "", text).strip()

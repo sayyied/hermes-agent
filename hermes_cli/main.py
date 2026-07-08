@@ -12098,14 +12098,14 @@ def main():
     build_tools_parser(subparsers, cmd_tools=cmd_tools)
 
     # =========================================================================
-    # computer-use command — manage Computer Use (cua-driver) on macOS
+    # computer-use command — manage Computer Use (cua-driver)
     # =========================================================================
     computer_use_parser = subparsers.add_parser(
         "computer-use",
-        help="Manage the Computer Use (cua-driver) backend (macOS)",
+        help="Manage the Computer Use (cua-driver) backend",
         description=(
             "Install or check the cua-driver binary used by the\n"
-            "`computer_use` toolset. macOS-only.\n\n"
+            "`computer_use` toolset.\n\n"
             "Use `hermes computer-use install` to fetch and run the\n"
             "upstream cua-driver installer. This is equivalent to the\n"
             "post-setup hook that `hermes tools` runs when you first\n"
@@ -12118,7 +12118,7 @@ def main():
 
     computer_use_install = computer_use_sub.add_parser(
         "install",
-        help="Install or repair the cua-driver binary (macOS)",
+        help="Install or repair the cua-driver binary",
     )
     computer_use_install.add_argument(
         "--upgrade",
@@ -12132,6 +12132,10 @@ def main():
     computer_use_sub.add_parser(
         "status",
         help="Print whether cua-driver is installed and on PATH",
+    )
+    computer_use_sub.add_parser(
+        "smoke",
+        help="Run a read-only Computer Use backend smoke test",
     )
 
     def cmd_computer_use(args):
@@ -12161,6 +12165,52 @@ def main():
                 return
             print("cua-driver: not installed")
             print("  Run: hermes computer-use install")
+            return
+        if action == "smoke":
+            import json
+            import shutil
+            import subprocess
+
+            def _pass(label: str, detail: str = "") -> None:
+                print(f"PASS {label}" + (f": {detail}" if detail else ""))
+
+            def _warn(label: str, detail: str = "") -> None:
+                print(f"WARN {label}" + (f": {detail}" if detail else ""))
+
+            path = shutil.which("cua-driver")
+            if not path:
+                _warn("backend installed", "cua-driver not found on PATH")
+                return
+            version = subprocess.run(["cua-driver", "--version"], capture_output=True, text=True, timeout=5).stdout.strip()
+            _pass("backend installed", version or path)
+            try:
+                health_raw = subprocess.run(["cua-driver", "health_report"], capture_output=True, text=True, timeout=20).stdout
+                health = json.loads(health_raw)
+                overall = health.get("overall", "unknown")
+                (_pass if overall == "ok" else _warn)("health overall", overall)
+            except Exception as exc:
+                _warn("health overall", str(exc))
+            from tools.computer_use.tool import check_computer_use_requirements, handle_computer_use, reset_backend_for_tests
+            if check_computer_use_requirements():
+                _pass("Hermes requirements", "available")
+            else:
+                _warn("Hermes requirements", "not available")
+            reset_backend_for_tests()
+            apps = json.loads(handle_computer_use({"action": "list_apps"}))
+            _pass("list_apps", f"{apps.get('count', 0)} visible window/app entries")
+            reset_backend_for_tests()
+            ax = json.loads(handle_computer_use({"action": "capture", "mode": "ax", "max_elements": 5}))
+            ax_ok = int(ax.get("width", 0) or 0) > 0 and int(ax.get("height", 0) or 0) > 0
+            (_pass if ax_ok else _warn)("AX capture", f"{ax.get('width')}x{ax.get('height')}, {ax.get('total_elements', 0)} elements")
+            reset_backend_for_tests()
+            vision = handle_computer_use({"action": "capture", "mode": "vision", "max_elements": 5})
+            if isinstance(vision, dict):
+                meta = vision.get("meta") or {}
+                _pass("vision capture", f"{meta.get('width')}x{meta.get('height')} screenshot")
+            else:
+                parsed = json.loads(vision)
+                w, h = parsed.get("width"), parsed.get("height")
+                (_pass if int(w or 0) > 0 and int(h or 0) > 0 else _warn)("vision capture", f"{w}x{h}")
             return
         # No subcommand → show help
         computer_use_parser.print_help()

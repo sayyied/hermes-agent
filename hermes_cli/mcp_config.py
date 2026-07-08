@@ -214,7 +214,7 @@ def _resolve_mcp_server_config(config: dict) -> dict:
 
 
 def _probe_single_server(
-    name: str, config: dict, connect_timeout: float = 30
+    name: str, config: dict, connect_timeout: float | None = None
 ) -> List[Tuple[str, str]]:
     """Temporarily connect to one MCP server, list its tools, disconnect.
 
@@ -224,6 +224,11 @@ def _probe_single_server(
     issues = validate_mcp_server_entry(name, config)
     if issues:
         raise ValueError("; ".join(issues))
+    if connect_timeout is None:
+        try:
+            connect_timeout = float(config.get("connect_timeout", 30))
+        except (TypeError, ValueError):
+            connect_timeout = 30
 
     from tools.mcp_tool import (
         _ensure_mcp_loop,

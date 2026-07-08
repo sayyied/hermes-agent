@@ -965,6 +965,14 @@ def test_toolset_has_keys_treats_no_key_providers_as_configured():
     assert _toolset_has_keys("computer_use", config) is True
 
 
+def test_computer_use_category_is_cross_platform():
+    from hermes_cli.tools_config import TOOL_CATEGORIES
+
+    category = TOOL_CATEGORIES["computer_use"]
+    assert "platform_gate" not in category
+    assert "macOS/Windows/Linux" in category["name"]
+
+
 def test_computer_use_needs_configuration_when_cua_driver_post_setup_pending():
     """No-key providers can still need setup when their post_setup is unsatisfied.
 

@@ -72,7 +72,9 @@ def _install_telegram_mock(monkeypatch, bot_factory):
 
     class _FakeTelegramAdapter:
         def format_message(self, message):
-            return message
+            # Simulate the real Telegram adapter mutating protocol-looking text
+            # when the send path incorrectly routes it through MarkdownV2.
+            return message.replace("-", "\\-").replace("_", "\\_").replace("{", "\\{").replace("}", "\\}")
 
     setattr(adapter_mod, "TelegramAdapter", _FakeTelegramAdapter)
     setattr(adapter_mod, "_strip_mdv2", lambda text: text)
@@ -124,3 +126,30 @@ def test_send_telegram_username_uses_string_chat_id_and_omits_topic(monkeypatch)
     kwargs = bot.send_message.await_args.kwargs
     assert kwargs["chat_id"] == "@ada_engineering_bot"
     assert "message_thread_id" not in kwargs
+    assert kwargs["parse_mode"] == "MarkdownV2"
+
+
+def test_send_telegram_b2b_envelope_is_sent_as_plain_protocol_text(monkeypatch):
+    bot = _make_bot()
+    bot_factory = MagicMock(return_value=bot)
+    _install_telegram_mock(monkeypatch, bot_factory)
+    monkeypatch.setattr("gateway.run._gateway_runner_ref", lambda: None)
+    for var in ("TELEGRAM_PROXY", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    envelope = "\n".join(
+        [
+            "Hermes-B2B v1",
+            'envelope: {"envelope_type":"hermes_bot_to_bot_v1","trace_id":"abc"}',
+            "",
+            "Payload:",
+            "includes <angle_brackets> and snake_case that must not trigger HTML or MarkdownV2",
+        ]
+    )
+
+    result = asyncio.run(_send_telegram("tok", "@ada_engineering_bot", envelope))
+
+    assert result["success"] is True
+    kwargs = bot.send_message.await_args.kwargs
+    assert kwargs["text"] == envelope
+    assert kwargs["parse_mode"] is None

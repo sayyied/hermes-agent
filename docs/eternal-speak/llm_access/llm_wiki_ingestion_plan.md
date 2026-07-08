@@ -29,6 +29,11 @@ Compiled pages:
 
 - `index.md`
 - `source-map.md`
+- `media-and-tools-wiki.md`
+- `tool-use-playbook.md`
+- `free-advanced-tools-watchlist.md`
+- `guardrails.md`
+- `decision-log.md`
 - `product-brief.md`
 - `architecture.md`
 - `api-and-provider-routing.md`
@@ -37,8 +42,6 @@ Compiled pages:
 - `privacy-legal-ip-and-claims.md`
 - `ops-market-and-content-production.md`
 - `implementation-backlog.md`
-- `decision-log.md`
-- `guardrails.md`
 
 ## 4. Ingestion rules
 

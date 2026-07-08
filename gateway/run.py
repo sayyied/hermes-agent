@@ -1624,6 +1624,24 @@ def _load_gateway_runtime_config() -> dict:
     return expanded if isinstance(expanded, dict) else {}
 
 
+def _current_max_iterations() -> int:
+    """Return the active gateway agent iteration budget.
+
+    API server agent construction imports this helper so HTTP-driven runs use
+    the same budget source as the long-lived gateway paths. Keep the helper
+    module-level and side-effect free: it is imported by
+    ``gateway.platforms.api_server`` during live requests.
+    """
+    try:
+        return int(os.getenv("HERMES_MAX_ITERATIONS", "90"))
+    except (TypeError, ValueError):
+        logger.warning(
+            "Invalid HERMES_MAX_ITERATIONS=%r; falling back to 90",
+            os.getenv("HERMES_MAX_ITERATIONS"),
+        )
+        return 90
+
+
 def _resolve_gateway_model(config: dict | None = None) -> str:
     """Read model from config.yaml — single source of truth.
 
@@ -8441,6 +8459,13 @@ class GatewayRunner:
         if canonical == "voice":
             return await self._handle_voice_command(event)
 
+        if canonical == "learn":
+            payload = event.get_command_args().strip()
+            if not payload:
+                return "Usage: /learn <what to learn from>"
+            from agent.learn_command import build_learn_invocation_message
+            event.text = build_learn_invocation_message(payload)
+
         if self._draining:
             return f"⏳ Gateway is {self._status_action_gerund()} and is not accepting new work right now."
 
@@ -9598,6 +9623,7 @@ class GatewayRunner:
                 run_generation=run_generation,
                 event_message_id=self._reply_anchor_for_event(event),
                 channel_prompt=event.channel_prompt,
+                bot_to_bot_envelope_present=getattr(event, "bot_to_bot_envelope", None) is not None,
             )
 
             # Stop persistent typing indicator now that the agent is done
@@ -17338,6 +17364,7 @@ class GatewayRunner:
         _interrupt_depth: int = 0,
         event_message_id: Optional[str] = None,
         channel_prompt: Optional[str] = None,
+        bot_to_bot_envelope_present: bool = False,
     ) -> Dict[str, Any]:
         """
         Run the agent with the given message and context.
@@ -18099,7 +18126,7 @@ class GatewayRunner:
             _b2b_autonomous_turn = (
                 source.platform == Platform.TELEGRAM
                 and getattr(source, "is_bot", False)
-                and getattr(event, "bot_to_bot_envelope", None) is not None
+                and bot_to_bot_envelope_present
             )
             if _b2b_autonomous_turn:
                 # Autonomous bot-to-bot output must be delivered only by the

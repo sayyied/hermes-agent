@@ -810,10 +810,8 @@ def _element_to_dict(e: UIElement) -> Dict[str, Any]:
 def check_computer_use_requirements() -> bool:
     """Return True iff computer_use can run on this host.
 
-    Conditions: macOS + cua-driver binary installed (or override via env).
+    Conditions: cua-driver binary installed (or override via env).
     """
-    if sys.platform != "darwin":
-        return False
     from tools.computer_use.cua_backend import cua_driver_binary_available
     return cua_driver_binary_available()
 
