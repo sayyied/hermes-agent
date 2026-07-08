@@ -57,21 +57,6 @@ class CommandDef:
     gateway_config_gate: str | None = None  # config dotpath; when truthy, overrides cli_only for gateway
 
 
-@dataclass(frozen=True)
-class GatewayCommandPolicy:
-    """Policy metadata for gateway-dispatchable slash commands."""
-
-    action_class: str
-    resource_type: str
-    side_effects: tuple[str, ...]
-    allowed_platforms: tuple[str, ...] = ("*",)
-    requires_direct_user: bool = True
-    requires_confirmation: bool = False
-    requires_typed_confirmation: bool = False
-    disallow_model_origin: bool = False
-    audit_level: str = "none"
-
-
 # ---------------------------------------------------------------------------
 # Central registry -- single source of truth
 # ---------------------------------------------------------------------------
@@ -93,6 +78,8 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("save", "Save the current conversation", "Session",
                cli_only=True),
     CommandDef("retry", "Retry the last message (resend to agent)", "Session"),
+    CommandDef("prompt", "Compose your next prompt in $EDITOR (markdown), then send it", "Session",
+               cli_only=True, args_hint="[initial text]", aliases=("compose",)),
     CommandDef("undo", "Back up N user turns and re-prompt (default 1)", "Session",
                args_hint="[N]"),
     CommandDef("title", "Set a title for the current session", "Session",
@@ -101,8 +88,8 @@ COMMAND_REGISTRY: list[CommandDef] = [
                args_hint="<platform>", cli_only=True),
     CommandDef("branch", "Branch the current session (explore a different path)", "Session",
                aliases=("fork",), args_hint="[name]"),
-    CommandDef("compress", "Compress conversation context (add 'here [N]' to keep recent N turns)", "Session",
-               args_hint="[here [N] | focus topic]"),
+    CommandDef("compress", "Compress conversation context (add 'here [N]' to keep recent N turns; --preview shows what would happen)", "Session",
+               aliases=("compact",), args_hint="[here [N] | focus topic | --preview|--dry-run]"),
     CommandDef("rollback", "List or restore filesystem checkpoints", "Session",
                args_hint="[number]"),
     CommandDef("snapshot", "Create or restore state snapshots of Hermes config/state", "Session",
@@ -110,18 +97,24 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("stop", "Kill all running background processes", "Session"),
     CommandDef("approve", "Approve a pending dangerous command", "Session",
                gateway_only=True, args_hint="[session|always]"),
-    CommandDef("deny", "Deny a pending dangerous command", "Session",
-               gateway_only=True),
+    CommandDef("deny", "Deny a pending dangerous command (optionally with a reason)", "Session",
+               gateway_only=True, args_hint="[all] [reason]"),
     CommandDef("background", "Run a prompt in the background", "Session",
                aliases=("bg", "btw"), args_hint="<prompt>"),
     CommandDef("agents", "Show active agents and running tasks", "Session",
                aliases=("tasks",)),
+    CommandDef("journey", "Open the learning journey timeline",
+               "Session", aliases=("learning", "memory-graph"), cli_only=True,
+               args_hint="[list|delete <id>|edit <id>]",
+               subcommands=("list", "delete", "edit")),
     CommandDef("queue", "Queue a prompt for the next turn (doesn't interrupt)", "Session",
                aliases=("q",), args_hint="<prompt>"),
     CommandDef("steer", "Inject a message after the next tool call without interrupting", "Session",
                args_hint="<prompt>"),
     CommandDef("goal", "Set a standing goal Hermes works on across turns until achieved", "Session",
-               args_hint="[text | pause | resume | clear | status]"),
+               args_hint="[text | draft <text> | show | pause | resume | clear | status | wait <pid> | unwait]"),
+    CommandDef("moa", "Run one prompt through the default Mixture of Agents preset, then restore your model", "Session",
+               args_hint="<prompt>"),
     CommandDef("subgoal", "Add or manage extra criteria on the active goal", "Session",
                args_hint="[text | remove N | clear]"),
     CommandDef("status", "Show session, model, token, and context info", "Session"),
@@ -143,14 +136,15 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("codex-runtime", "Toggle codex app-server runtime for OpenAI/Codex models",
                "Configuration", aliases=("codex_runtime",),
                args_hint="[auto|codex_app_server]"),
-    CommandDef("gquota", "Show Google Gemini Code Assist quota usage", "Info",
-               cli_only=True),
 
     CommandDef("personality", "Set a predefined personality", "Configuration",
                args_hint="[name]"),
     CommandDef("statusbar", "Toggle the context/model status bar", "Configuration",
                cli_only=True, aliases=("sb",)),
-    CommandDef("verbose", "Cycle tool progress display: off -> new -> all -> verbose",
+    CommandDef("timestamps", "Toggle [HH:MM] timestamps on messages and /history", "Configuration",
+               cli_only=True, args_hint="[on|off|status]",
+               subcommands=("on", "off", "status"), aliases=("ts",)),
+    CommandDef("verbose", "Cycle tool progress display: off -> new -> all -> verbose -> log",
                "Configuration", cli_only=True,
                gateway_config_gate="display.tool_progress_command"),
     CommandDef("footer", "Toggle gateway runtime-metadata footer on final replies",
@@ -159,8 +153,8 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("yolo", "Toggle YOLO mode (skip all dangerous command approvals)",
                "Configuration"),
     CommandDef("reasoning", "Manage reasoning effort and display", "Configuration",
-               args_hint="[level|show|hide]",
-               subcommands=("none", "minimal", "low", "medium", "high", "xhigh", "show", "hide", "on", "off")),
+               args_hint="[level|show|hide|full|clamp]",
+               subcommands=("none", "minimal", "low", "medium", "high", "xhigh", "show", "hide", "on", "off", "full", "clamp")),
     CommandDef("fast", "Toggle fast mode — OpenAI Priority Processing / Anthropic Fast Mode (Normal/Fast)", "Configuration",
                args_hint="[normal|fast|status]",
                subcommands=("normal", "fast", "status", "on", "off")),
@@ -191,7 +185,11 @@ COMMAND_REGISTRY: list[CommandDef] = [
                subcommands=("pending", "approve", "reject", "approval")),
     CommandDef("bundles", "List skill bundles (aliases /<name> for multiple skills)",
                "Tools & Skills"),
-    CommandDef("learn", "Distill reusable skill knowledge from a workflow, URL, directory, or notes",
+    CommandDef("pet", "Toggle or adopt a petdex mascot (/pet, /pet list, /pet <slug>)", "Tools & Skills",
+               cli_only=True, args_hint="[toggle|list|scale <n>|<slug>]", subcommands=("toggle", "list", "scale", "off")),
+    CommandDef("hatch", "Generate a new petdex pet from a description",
+               "Tools & Skills", cli_only=True, aliases=("generate-pet",), args_hint="[description]"),
+    CommandDef("learn", "Learn a reusable skill from anything you describe (dirs, URLs, this chat, notes)",
                "Tools & Skills", args_hint="<what to learn from>"),
     CommandDef("cron", "Manage scheduled tasks", "Tools & Skills",
                cli_only=True, args_hint="[subcommand]",
@@ -223,8 +221,6 @@ COMMAND_REGISTRY: list[CommandDef] = [
                subcommands=("connect", "disconnect", "status")),
     CommandDef("plugins", "List installed plugins and their status",
                "Tools & Skills", cli_only=True),
-    CommandDef("xurl", "Post, search, and interact with X/Twitter via xurl CLI",
-               "Tools & Skills", args_hint="[your request]"),
 
     # Info
     CommandDef("commands", "Browse all commands and skills (paginated)", "Info",
@@ -234,7 +230,8 @@ COMMAND_REGISTRY: list[CommandDef] = [
                gateway_only=True),
     CommandDef("usage", "Show token usage and rate limits for the current session", "Info"),
     CommandDef("credits", "Show Nous credit balance and top up", "Info"),
-    CommandDef("billing", "Manage Nous terminal billing — buy credits, auto-reload, limits", "Info"),
+    CommandDef("billing", "Manage Nous terminal billing — buy credits, auto-reload, limits", "Info",
+               cli_only=True),
     CommandDef("insights", "Show usage insights and analytics", "Info",
                args_hint="[days]"),
     CommandDef("platforms", "Show gateway/messaging platform status", "Info",
@@ -249,7 +246,8 @@ COMMAND_REGISTRY: list[CommandDef] = [
                cli_only=True, args_hint="<path>"),
     CommandDef("update", "Update Hermes Agent to the latest version", "Info"),
     CommandDef("version", "Show Hermes Agent version", "Info", aliases=("v",)),
-    CommandDef("debug", "Upload debug report (system info + logs) and get shareable links", "Info"),
+    CommandDef("debug", "Upload debug report (system info + logs) and get shareable links", "Info",
+               args_hint="[nous|local]"),
     CommandDef("app", "Open Hermes Terminal Mini App", "Info",
                gateway_only=True),
 
@@ -257,86 +255,6 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("quit", "Exit the CLI (use --delete to also remove session history)", "Exit",
                cli_only=True, aliases=("exit",), args_hint="[--delete]"),
 ]
-
-
-# ---------------------------------------------------------------------------
-# Gateway command policy metadata
-# ---------------------------------------------------------------------------
-
-def _gpolicy(
-    action_class: str,
-    resource_type: str,
-    side_effects: tuple[str, ...] = (),
-    *,
-    requires_confirmation: bool = False,
-    requires_typed_confirmation: bool = False,
-    disallow_model_origin: bool = False,
-    audit_level: str = "none",
-) -> GatewayCommandPolicy:
-    return GatewayCommandPolicy(
-        action_class=action_class,
-        resource_type=resource_type,
-        side_effects=side_effects,
-        requires_confirmation=requires_confirmation,
-        requires_typed_confirmation=requires_typed_confirmation,
-        disallow_model_origin=disallow_model_origin,
-        audit_level=audit_level,
-    )
-
-
-GATEWAY_COMMAND_POLICIES: dict[str, GatewayCommandPolicy] = {
-    # Session and information commands
-    "new": _gpolicy("destructive", "session", ("clears current session context",), disallow_model_origin=True, audit_level="high"),
-    "topic": _gpolicy("sensitive", "session", ("changes Telegram topic/session routing",), disallow_model_origin=True, audit_level="normal"),
-    "retry": _gpolicy("low_risk_write", "session", ("replays last user message",)),
-    "undo": _gpolicy("sensitive", "session", ("removes last conversation exchange",), disallow_model_origin=True, audit_level="normal"),
-    "title": _gpolicy("low_risk_write", "session", ("renames current session",)),
-    "branch": _gpolicy("low_risk_write", "session", ("creates branched session",)),
-    "compress": _gpolicy("sensitive", "session", ("rewrites conversation context summary",), disallow_model_origin=True, audit_level="normal"),
-    "rollback": _gpolicy("destructive", "filesystem", ("may restore checkpointed filesystem state",), disallow_model_origin=True, audit_level="high"),
-    "stop": _gpolicy("sensitive", "agent_run", ("interrupts active agent work",), disallow_model_origin=True, audit_level="normal"),
-    "approve": _gpolicy("sensitive", "approval", ("approves pending dangerous command",), disallow_model_origin=True, audit_level="high"),
-    "deny": _gpolicy("sensitive", "approval", ("denies pending dangerous command",), disallow_model_origin=True, audit_level="normal"),
-    "background": _gpolicy("low_risk_write", "agent_run", ("starts background agent task",)),
-    "agents": _gpolicy("safe_read", "agent_run"),
-    "queue": _gpolicy("low_risk_write", "agent_run", ("queues another agent turn",)),
-    "steer": _gpolicy("low_risk_write", "agent_run", ("injects steering text into active run",)),
-    "goal": _gpolicy("low_risk_write", "session", ("changes standing goal state",)),
-    "status": _gpolicy("safe_read", "session"),
-    "profile": _gpolicy("safe_read", "profile"),
-    "sethome": _gpolicy("sensitive", "delivery_route", ("changes home delivery channel",), disallow_model_origin=True, audit_level="high"),
-    "resume": _gpolicy("low_risk_write", "session", ("switches active session",)),
-    "model": _gpolicy("sensitive", "model_config", ("changes session model/provider",), disallow_model_origin=True, audit_level="normal"),
-    "personality": _gpolicy("low_risk_write", "session", ("changes session personality",)),
-    "verbose": _gpolicy("low_risk_write", "session", ("changes gateway progress display",)),
-    "footer": _gpolicy("low_risk_write", "session", ("changes final-reply footer display",)),
-    "yolo": _gpolicy("sensitive", "approval", ("toggles dangerous-command approval bypass for soft prompts",), disallow_model_origin=True, audit_level="high"),
-    "reasoning": _gpolicy("low_risk_write", "session", ("changes reasoning effort/display",)),
-    "fast": _gpolicy("low_risk_write", "session", ("changes provider priority mode",)),
-    "voice": _gpolicy("low_risk_write", "session", ("changes voice mode",)),
-    "learn": _gpolicy("sensitive", "skills", ("may create or update reusable skills",), disallow_model_origin=True, audit_level="normal"),
-    "curator": _gpolicy("sensitive", "skills", ("runs or changes skill maintenance state",), disallow_model_origin=True, audit_level="normal"),
-    "kanban": _gpolicy("low_risk_write", "kanban", ("reads or writes collaboration board",)),
-    "reload-mcp": _gpolicy("sensitive", "mcp", ("reloads MCP server configuration",), disallow_model_origin=True, audit_level="normal"),
-    "reload-skills": _gpolicy("sensitive", "skills", ("re-scans installed skills",), disallow_model_origin=True, audit_level="normal"),
-    "xurl": _gpolicy("sensitive", "external_api", ("may post or interact with X/Twitter",), disallow_model_origin=True, audit_level="high"),
-    "commands": _gpolicy("safe_read", "help"),
-    "help": _gpolicy("safe_read", "help"),
-    "restart": _gpolicy("service_control", "gateway", ("drains and restarts gateway service",), requires_confirmation=True, requires_typed_confirmation=True, disallow_model_origin=True, audit_level="critical"),
-    "usage": _gpolicy("safe_read", "usage"),
-    "insights": _gpolicy("safe_read", "usage"),
-    "update": _gpolicy("sensitive", "codebase", ("updates Hermes code and may require restart",), disallow_model_origin=True, audit_level="critical"),
-    "debug": _gpolicy("sensitive", "diagnostics", ("collects and uploads debug report",), disallow_model_origin=True, audit_level="high"),
-    "app": _gpolicy("safe_read", "gateway"),
-}
-
-
-def get_gateway_command_policy(name: str | None) -> GatewayCommandPolicy | None:
-    """Resolve gateway policy metadata for a command name or alias."""
-    cmd = resolve_command(name) if name else None
-    if cmd is None:
-        return None
-    return GATEWAY_COMMAND_POLICIES.get(cmd.name)
 
 
 # ---------------------------------------------------------------------------
@@ -627,6 +545,14 @@ def telegram_bot_commands() -> list[tuple[str, str]]:
     return result
 
 
+# Telegram allows up to 100 BotCommands. Hermes ships ~50 built-in commands;
+# a 60-slot default keeps every built-in plus common skill commands visible in
+# the `/` menu while staying comfortably under Telegram's ~4KB payload limit.
+# Users can tune this via platforms.telegram.extra.command_menu.max_commands.
+_DEFAULT_TELEGRAM_MENU_MAX_COMMANDS = 60
+_TELEGRAM_BOT_API_MAX_COMMANDS = 100
+_TELEGRAM_PRIORITY_MODES = {"prepend", "append", "replace"}
+
 _TELEGRAM_MENU_PRIORITY = (
     # Most-typed everyday commands first.
     "help",
@@ -636,6 +562,8 @@ _TELEGRAM_MENU_PRIORITY = (
     "resume",
     "sessions",
     "model",
+    "learn",
+    "hyperframes",
     # Maintenance / diagnostics — the ones that prompted this priority list.
     "debug",
     "restart",
@@ -648,7 +576,6 @@ _TELEGRAM_MENU_PRIORITY = (
     "queue",
     "steer",
     "background",
-    "learn",
     # Lower-priority but still useful operational built-ins.
     "reasoning",
     "usage",
@@ -665,12 +592,92 @@ need to survive the visible menu cap ahead of lower-priority built-ins.
 """
 
 
+def _nested_mapping(root: Mapping[str, Any], *path: str) -> Mapping[str, Any]:
+    node: Any = root
+    for key in path:
+        if not isinstance(node, Mapping):
+            return {}
+        node = node.get(key)
+    return node if isinstance(node, Mapping) else {}
+
+
+def _telegram_command_menu_config() -> dict[str, Any]:
+    """Return normalized Telegram command-menu config with safe defaults.
+
+    Canonical user-facing path:
+    ``platforms.telegram.extra.command_menu``.
+    """
+    try:
+        from hermes_cli.config import read_raw_config
+        raw_cfg = read_raw_config() or {}
+    except Exception:
+        raw_cfg = {}
+    if not isinstance(raw_cfg, Mapping):
+        raw_cfg = {}
+
+    menu_cfg = dict(_nested_mapping(raw_cfg, "platforms", "telegram", "extra", "command_menu"))
+
+    max_commands = menu_cfg.get("max_commands", _DEFAULT_TELEGRAM_MENU_MAX_COMMANDS)
+    try:
+        max_commands = int(max_commands)
+    except (TypeError, ValueError):
+        max_commands = _DEFAULT_TELEGRAM_MENU_MAX_COMMANDS
+    max_commands = max(1, min(_TELEGRAM_BOT_API_MAX_COMMANDS, max_commands))
+
+    priority_mode = str(menu_cfg.get("priority_mode") or "prepend").strip().lower()
+    if priority_mode not in _TELEGRAM_PRIORITY_MODES:
+        priority_mode = "prepend"
+
+    raw_priority = menu_cfg.get("priority")
+    if isinstance(raw_priority, list):
+        priority = [str(item) for item in raw_priority if str(item).strip()]
+    else:
+        priority = []
+
+    return {
+        "max_commands": max_commands,
+        "priority_mode": priority_mode,
+        "priority": priority,
+    }
+
+
+def telegram_menu_max_commands() -> int:
+    """Return configured Telegram BotCommand menu cap with safe bounds."""
+    return int(_telegram_command_menu_config()["max_commands"])
+
+
+def _dedupe_sanitized_names(raw_names: list[str] | tuple[str, ...]) -> tuple[str, ...]:
+    result: list[str] = []
+    seen: set[str] = set()
+    for raw_name in raw_names:
+        name = _sanitize_telegram_name(str(raw_name))
+        if name and name not in seen:
+            seen.add(name)
+            result.append(name)
+    return tuple(result)
+
+
+def _telegram_effective_priority() -> tuple[str, ...]:
+    menu_cfg = _telegram_command_menu_config()
+    configured = list(_dedupe_sanitized_names(menu_cfg["priority"]))
+    defaults = list(_dedupe_sanitized_names(_TELEGRAM_MENU_PRIORITY))
+
+    if menu_cfg["priority_mode"] == "replace":
+        raw_priority = configured
+    elif menu_cfg["priority_mode"] == "append":
+        raw_priority = defaults + configured
+    else:
+        raw_priority = configured + defaults
+
+    return _dedupe_sanitized_names(raw_priority)
+
+
 def _prioritize_telegram_menu_commands(
     commands: list[tuple[str, str]],
 ) -> list[tuple[str, str]]:
     priority = {
-        _sanitize_telegram_name(name): index
-        for index, name in enumerate(_TELEGRAM_MENU_PRIORITY)
+        name: index
+        for index, name in enumerate(_telegram_effective_priority())
     }
     return [
         command
@@ -871,18 +878,6 @@ def _collect_gateway_skill_entries(
     except Exception:
         pass
 
-    # For Telegram, keep selected first-party skills visible even when the
-    # alphabetical skill list overflows the Bot API's 100-command cap.
-    if platform == "telegram" and skill_triples:
-        pinned_order = {cmd_key: idx for idx, cmd_key in enumerate(_TELEGRAM_PINNED_SKILL_COMMANDS)}
-        skill_triples.sort(
-            key=lambda entry: (
-                0 if entry[2] in pinned_order else 1,
-                pinned_order.get(entry[2], 0),
-                entry[2],
-            )
-        )
-
     # Clamp names; cmd_key is passed through as extra payload so it survives
     # any clamp-induced renames.
     skill_triples = _clamp_command_names(skill_triples, reserved_names)
@@ -895,12 +890,6 @@ def _collect_gateway_skill_entries(
 
     return all_entries[:max_slots], hidden_count
 
-
-# Skill commands that should stay visible in Telegram's capped 100-command menu.
-# Telegram only has room for a subset of installed skills after core commands;
-# high-value first-party skills listed here are promoted ahead of the
-# alphabetical skill overflow without changing their runtime dispatch path.
-_TELEGRAM_PINNED_SKILL_COMMANDS: tuple[str, ...] = ("/hyperframes",)
 
 # ---------------------------------------------------------------------------
 # Platform-specific wrappers
@@ -931,11 +920,15 @@ def telegram_menu_commands(max_commands: int = 100) -> tuple[list[tuple[str, str
     remaining_slots = max(0, max_commands - len(all_commands))
     entries, hidden_count = _collect_gateway_skill_entries(
         platform="telegram",
-        max_slots=remaining_slots,
+        max_slots=max(remaining_slots, _TELEGRAM_BOT_API_MAX_COMMANDS),
         reserved_names=reserved_names,
         desc_limit=40,
         sanitize_name=_sanitize_telegram_name,
     )
+    skill_priority = {name: idx for idx, name in enumerate(_telegram_effective_priority())}
+    entries = sorted(entries, key=lambda e: (skill_priority.get(e[0], 10_000), e[0]))
+    hidden_count = max(hidden_count, max(0, len(entries) - remaining_slots))
+    entries = entries[:remaining_slots]
     # Drop the cmd_key — Telegram only needs (name, desc) pairs.
     all_commands.extend((n, d) for n, d, _k in entries)
     return all_commands[:max_commands], hidden_count + hidden_core_count
@@ -1175,8 +1168,10 @@ _SLACK_PRIORITY_ALIASES = ("btw", "bg")
 # "Slack-via-/hermes" decision, not a silent clamp.
 #   - credits: the billing/top-up surface; reached via /hermes credits on Slack.
 #   - billing: the terminal-billing surface (buy/auto-reload/limit); /hermes billing.
+#   - moa: high-cost slash mode, available through /hermes moa to avoid
+#     displacing existing native Slack slash commands at the 50-command cap.
 #   - debug: the log/report upload surface; reached via /hermes debug on Slack.
-_SLACK_VIA_HERMES_ONLY = frozenset({"credits", "billing", "debug"})
+_SLACK_VIA_HERMES_ONLY = frozenset({"credits", "billing", "moa", "debug", "app"})
 
 
 def _sanitize_slack_name(raw: str) -> str:
@@ -1367,6 +1362,77 @@ class SlashCommandCompleter(Completer):
             return self._skill_bundles_provider() or {}
         except Exception:
             return {}
+
+    # -- stacked slash-skill completion helpers ---------------------------
+
+    @staticmethod
+    def _normalize_skill_token(token: str) -> str:
+        """Canonicalize a typed skill token to its hyphenated /slug form.
+
+        Mirrors resolve_skill_command_key() in agent/skill_commands.py:
+        underscores (Telegram bot-command form) are interchangeable with
+        hyphens.
+        """
+        return "/" + token.lstrip("/").replace("_", "-").lower()
+
+    def _is_skill_command(self, token: str) -> bool:
+        return self._normalize_skill_token(token) in self._iter_skill_commands()
+
+    def _stacked_skill_completions(self, text: str):
+        """Offer skill-command completions for stacked invocations.
+
+        After ``/skill-a `` the user may chain more leading skills
+        (``/skill-a /skill-b do XYZ``). While every whitespace-delimited
+        token so far resolves to a distinct skill command and the current
+        word under the cursor starts with ``/``, keep offering the remaining
+        skill commands. The moment the chain is broken (a non-skill token
+        appears, the cap is reached, or the user is typing plain instruction
+        text) we offer nothing — instruction text must never be polluted
+        with skill suggestions.
+        """
+        try:
+            from agent.skill_commands import _MAX_STACKED_SKILLS as _cap
+        except Exception:
+            _cap = 5
+
+        tokens = text.split()
+        if text.endswith(" "):
+            completed, current_word = tokens, ""
+        else:
+            completed, current_word = tokens[:-1], tokens[-1]
+
+        # The chain must be unbroken: every completed token is a distinct
+        # skill command, and there's room left under the cap.
+        seen: set[str] = set()
+        for token in completed:
+            key = self._normalize_skill_token(token)
+            if key not in self._iter_skill_commands() or key in seen:
+                return
+            seen.add(key)
+        if len(seen) >= _cap:
+            return
+
+        # Only suggest while the user is typing another /token — a bare
+        # space after the chain means they may be starting the instruction.
+        if not current_word.startswith("/"):
+            return
+
+        word_key = self._normalize_skill_token(current_word)
+        for cmd, info in self._iter_skill_commands().items():
+            if cmd in seen or not cmd.startswith(word_key):
+                continue
+            description = str(info.get("description", "Skill command"))
+            short_desc = description[:50] + ("..." if len(description) > 50 else "")
+            # Exact match: append a trailing space so the dropdown stays
+            # visible and the next stacked token can be typed immediately
+            # (mirrors _completion_text semantics).
+            replacement = f"{cmd} " if cmd == word_key else cmd
+            yield Completion(
+                replacement,
+                start_position=-len(current_word),
+                display=cmd,
+                display_meta=f"⚡ {short_desc}",
+            )
 
     # Commands that open pickers when run without arguments.
     # These should NOT receive a trailing space in completions because:
@@ -1902,6 +1968,15 @@ class SlashCommandCompleter(Completer):
             sub_text = parts[1] if len(parts) > 1 else ""
             sub_lower = sub_text.lower()
 
+            # Stacked slash-skill invocations: after `/skill-a ` the user may
+            # chain more skills (`/skill-a /skill-b …`), so keep offering
+            # skill-command completions while the leading-skill chain is
+            # unbroken (see split_stacked_skill_commands in
+            # agent/skill_commands.py).
+            if self._is_skill_command(base_cmd):
+                yield from self._stacked_skill_completions(text)
+                return
+
             # Dynamic completions for commands with runtime lists
             if " " not in sub_text:
                 if base_cmd == "/skin":
@@ -2035,6 +2110,20 @@ class SlashCommandAutoSuggest(AutoSuggest):
         # Command is complete — suggest subcommands
         sub_text = parts[1] if len(parts) > 1 else ""
         sub_lower = sub_text.lower()
+
+        # Stacked slash-skill invocations: while the leading tokens form an
+        # unbroken skill chain and the user is typing another /token,
+        # ghost-suggest the rest of the next skill name. Otherwise fall
+        # through to the history fallback for instruction text.
+        if (
+            self._completer is not None
+            and self._completer._is_skill_command(base_cmd)
+        ):
+            for completion in self._completer._stacked_skill_completions(text):
+                remainder = completion.text[-completion.start_position:] \
+                    if completion.start_position else completion.text
+                if remainder.strip():
+                    return Suggestion(remainder)
 
         # Static subcommands
         if self._completer is not None and not self._completer._command_allowed(base_cmd):
