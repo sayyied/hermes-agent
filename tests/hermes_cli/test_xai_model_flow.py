@@ -65,6 +65,29 @@ def test_xai_model_flow_cancel_skips_reauth(monkeypatch):
     main_mod._model_flow_xai_oauth({}, current_model="grok-build-0.1")
 
 
+def test_xai_provider_model_ids_refresh_from_dynamic_curated_cache(monkeypatch):
+    """xAI picker models must not be pinned to the import-time snapshot.
+
+    The Telegram gateway is long-running. New Grok launches arrive through the
+    models.dev disk cache while the gateway process may already have imported
+    hermes_cli.models, so provider_model_ids("xai") / ("xai-oauth") must call
+    the dynamic curated helper instead of returning the stale _PROVIDER_MODELS
+    list captured at import time.
+    """
+    from hermes_cli import models as models_mod
+
+    monkeypatch.setitem(models_mod._PROVIDER_MODELS, "xai", ["stale-grok"])
+    monkeypatch.setitem(models_mod._PROVIDER_MODELS, "xai-oauth", ["stale-grok"])
+    monkeypatch.setattr(
+        models_mod,
+        "_xai_curated_models",
+        lambda: ["grok-build-0.1", "grok-4.5"],
+    )
+
+    assert models_mod.provider_model_ids("xai") == ["grok-build-0.1", "grok-4.5"]
+    assert models_mod.provider_model_ids("xai-oauth") == ["grok-build-0.1", "grok-4.5"]
+
+
 def test_auth_credentials_choice_falls_back_to_numbered_prompt(monkeypatch):
     from hermes_cli import main as main_mod
 

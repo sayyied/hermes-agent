@@ -2289,8 +2289,13 @@ def provider_model_ids(provider: Optional[str], *, force_refresh: bool = False) 
         except Exception:
             access_token = None
         return get_codex_model_ids(access_token=access_token)
-    if normalized == "xai-oauth":
-        return list(_PROVIDER_MODELS.get("xai-oauth", _PROVIDER_MODELS.get("xai", [])))
+    if normalized in {"xai", "xai-oauth"}:
+        # xAI models are derived from the models.dev disk cache plus Hermes
+        # curated extras. Do this dynamically instead of returning the
+        # import-time _PROVIDER_MODELS snapshot so a long-running gateway's
+        # /model picker can pick up new Grok launches after /model --refresh
+        # or any models.dev cache refresh, without requiring a code release.
+        return _xai_curated_models()
     if normalized in {"copilot", "copilot-acp"}:
         try:
             live = _fetch_github_models(_resolve_copilot_catalog_api_key())

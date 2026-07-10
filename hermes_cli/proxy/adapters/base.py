@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import FrozenSet, Optional
+from typing import Any, AsyncIterator, Dict, FrozenSet, Optional, Tuple
 
 
 @dataclass(frozen=True)
@@ -93,6 +93,45 @@ class UpstreamAdapter(ABC):
         fallback paths after the upstream rejects the first request.
         """
         _ = failed_credential, status_code
+        return None
+
+    def prepare_proxy_request(
+        self,
+        rel_path: str,
+        body: bytes,
+    ) -> Tuple[str, bytes, Dict[str, str]]:
+        """Optionally transform an inbound proxy request before forwarding.
+
+        Returns ``(upstream_rel_path, body, extra_headers)``. Most adapters are
+        pure credential attachers and forward requests unchanged; providers with
+        non-chat upstream protocols can override this.
+        """
+        return rel_path, body, {}
+
+    def transform_proxy_response(
+        self,
+        rel_path: str,
+        status: int,
+        headers: Dict[str, str],
+        body: bytes,
+    ) -> Tuple[int, Dict[str, str], bytes]:
+        """Optionally transform an upstream response before returning it."""
+        return status, headers, body
+
+    def transform_proxy_stream_response(
+        self,
+        rel_path: str,
+        status: int,
+        headers: Dict[str, str],
+        chunks: AsyncIterator[bytes],
+    ) -> Optional[Tuple[int, Dict[str, str], AsyncIterator[bytes]]]:
+        """Optionally transform a streaming upstream response.
+
+        Return ``None`` to let the proxy fall back to the normal buffered
+        response transform. Providers that translate one streaming protocol to
+        another can return ``(status, headers, async_chunk_iterator)``.
+        """
+        _ = rel_path, status, headers, chunks
         return None
 
     def describe(self) -> str:

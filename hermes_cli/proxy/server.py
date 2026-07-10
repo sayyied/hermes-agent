@@ -133,21 +133,30 @@ def create_app(adapter: UpstreamAdapter) -> "web.Application":
         # need to forward large multipart uploads we'll switch to streaming
         # the request body too.
         body = await request.read()
+        try:
+            upstream_rel_path, body, extra_forward_headers = adapter.prepare_proxy_request(rel_path, body)
+        except Exception as exc:
+            logger.warning("proxy: request transform failed: %s", exc)
+            return _json_error(400, str(exc), code="request_transform_failed")
+        stream_transform_requested = (
+            extra_forward_headers.pop("__hermes_proxy_stream_response", "0") == "1"
+        )
 
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=15, sock_read=300)
 
         async def _send_upstream(active_cred: UpstreamCredential):
-            upstream_url = f"{active_cred.base_url.rstrip('/')}{rel_path}"
+            upstream_url = f"{active_cred.base_url.rstrip('/')}{upstream_rel_path}"
             # Preserve query string verbatim.
             if request.query_string:
                 upstream_url = f"{upstream_url}?{request.query_string}"
 
             fwd_headers = _filter_request_headers(request.headers)
+            fwd_headers.update(extra_forward_headers)
             fwd_headers["Authorization"] = f"{active_cred.token_type} {active_cred.bearer}"
 
             logger.debug(
                 "proxy: forwarding %s %s -> %s (body=%d bytes)",
-                request.method, rel_path, upstream_url, len(body),
+                request.method, upstream_rel_path, upstream_url, len(body),
             )
 
             try:
@@ -215,6 +224,41 @@ def create_app(adapter: UpstreamAdapter) -> "web.Application":
                 if upstream_resp is None:
                     return session_or_response
                 session = session_or_response
+
+        if upstream_rel_path != rel_path and stream_transform_requested:
+            stream_transform = adapter.transform_proxy_stream_response(
+                rel_path,
+                upstream_resp.status,
+                _filter_response_headers(upstream_resp.headers),
+                upstream_resp.content.iter_any(),
+            )
+            if stream_transform is not None:
+                status, out_headers, out_chunks = stream_transform
+                resp = web.StreamResponse(status=status, headers=out_headers)
+                await resp.prepare(request)
+                try:
+                    async for chunk in out_chunks:
+                        if chunk:
+                            await resp.write(chunk)
+                except (aiohttp.ClientError, asyncio.CancelledError) as exc:
+                    logger.warning("proxy: transformed streaming interrupted: %s", exc)
+                finally:
+                    upstream_resp.release()
+                    await session.close()
+                await resp.write_eof()
+                return resp
+
+        if upstream_rel_path != rel_path:
+            response_body = await upstream_resp.read()
+            status, out_headers, out_body = adapter.transform_proxy_response(
+                rel_path,
+                upstream_resp.status,
+                _filter_response_headers(upstream_resp.headers),
+                response_body,
+            )
+            upstream_resp.release()
+            await session.close()
+            return web.Response(status=status, headers=out_headers, body=out_body)
 
         # Stream response back. Headers first, then chunked body.
         resp = web.StreamResponse(

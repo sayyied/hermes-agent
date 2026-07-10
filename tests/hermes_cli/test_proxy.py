@@ -14,6 +14,7 @@ import pytest
 from hermes_cli.proxy.adapters import ADAPTERS, get_adapter
 from hermes_cli.proxy.adapters.base import UpstreamAdapter, UpstreamCredential
 from hermes_cli.proxy.adapters.nous_portal import NousPortalAdapter
+from hermes_cli.proxy.adapters.openai_codex import OpenAICodexAdapter
 from hermes_cli.proxy.adapters.xai import XAIGrokAdapter
 
 
@@ -30,6 +31,10 @@ def test_registry_lists_xai():
     assert "xai" in ADAPTERS
 
 
+def test_registry_lists_codex():
+    assert "codex" in ADAPTERS
+
+
 def test_get_adapter_returns_instance():
     adapter = get_adapter("nous")
     assert isinstance(adapter, NousPortalAdapter)
@@ -42,10 +47,17 @@ def test_get_adapter_returns_xai_instance():
     assert isinstance(adapter, UpstreamAdapter)
 
 
+def test_get_adapter_returns_codex_instance():
+    adapter = get_adapter("codex")
+    assert isinstance(adapter, OpenAICodexAdapter)
+    assert isinstance(adapter, UpstreamAdapter)
+
+
 def test_get_adapter_case_insensitive():
     assert isinstance(get_adapter("NOUS"), NousPortalAdapter)
     assert isinstance(get_adapter("  Nous  "), NousPortalAdapter)
     assert isinstance(get_adapter("XAI"), XAIGrokAdapter)
+    assert isinstance(get_adapter("CODEX"), OpenAICodexAdapter)
 
 
 def test_get_adapter_unknown_provider_raises():
@@ -562,6 +574,324 @@ def test_xai_adapter_retry_returns_none_for_unrelated_status(tmp_path, monkeypat
         assert retry is None, (
             f"status {status} must not trigger retry, got {retry!r}"
         )
+
+
+# ---------------------------------------------------------------------------
+# OpenAICodexAdapter
+# ---------------------------------------------------------------------------
+
+
+def _write_codex_pool_entry(
+    hermes_home: Path,
+    *,
+    access_token: str = "codex-access-token",
+    refresh_token: str = "codex-refresh-token",
+    base_url: str = "https://chatgpt.com/backend-api/codex",
+    source: str = "device_code",
+) -> Path:
+    """Write an openai-codex pool entry into a hermetic HERMES_HOME."""
+    auth_path = hermes_home / "auth.json"
+    auth_path.write_text(json.dumps({
+        "version": 1,
+        "providers": {},
+        "credential_pool": {
+            "openai-codex": [
+                {
+                    "id": "codex123",
+                    "label": "codex-test",
+                    "auth_type": "oauth",
+                    "priority": 0,
+                    "source": source,
+                    "access_token": access_token,
+                    "refresh_token": refresh_token,
+                    "base_url": base_url,
+                }
+            ]
+        },
+    }))
+    return auth_path
+
+
+def test_codex_adapter_metadata():
+    adapter = OpenAICodexAdapter()
+    assert adapter.name == "codex"
+    assert adapter.display_name == "OpenAI Codex OAuth"
+    assert "/responses" in adapter.allowed_paths
+    assert "/chat/completions" in adapter.allowed_paths
+    assert "/models" in adapter.allowed_paths
+
+
+def test_codex_adapter_authenticated_with_pool_entry(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _write_codex_pool_entry(tmp_path)
+    assert OpenAICodexAdapter().is_authenticated()
+
+
+def test_codex_adapter_get_credential_uses_oauth_pool(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _write_codex_pool_entry(
+        tmp_path,
+        access_token="pool-codex-token",
+        base_url="https://chatgpt.com/backend-api/codex/",
+    )
+
+    cred = OpenAICodexAdapter().get_credential()
+
+    assert cred.bearer == "pool-codex-token"
+    assert cred.base_url == "https://chatgpt.com/backend-api/codex"
+    assert cred.token_type == "Bearer"
+
+
+def test_codex_adapter_translates_chat_request_to_responses():
+    adapter = OpenAICodexAdapter()
+    rel_path, body, headers = adapter.prepare_proxy_request(
+        "/chat/completions",
+        json.dumps({
+            "model": "gpt-5.5",
+            "messages": [
+                {"role": "system", "content": "You are concise."},
+                {"role": "user", "content": "Say hi"},
+            ],
+            "temperature": 0,
+        }).encode(),
+    )
+
+    payload = json.loads(body.decode())
+    assert rel_path == "/responses"
+    assert payload["model"] == "gpt-5.5"
+    assert payload["instructions"] == "You are concise."
+    assert payload["store"] is False
+    assert payload["stream"] is True
+    assert payload["input"]
+    assert headers["session_id"].startswith("proxy-")
+
+
+def test_codex_adapter_translates_chat_tools_and_tool_history():
+    adapter = OpenAICodexAdapter()
+    rel_path, body, _ = adapter.prepare_proxy_request(
+        "/chat/completions",
+        json.dumps({
+            "model": "gpt-5.5",
+            "messages": [
+                {"role": "user", "content": "Read the file"},
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "call_123",
+                        "type": "function",
+                        "function": {
+                            "name": "read_file",
+                            "arguments": "{\"path\":\"/workspace/input.txt\"}",
+                        },
+                    }],
+                },
+                {"role": "tool", "tool_call_id": "call_123", "content": "hello"},
+            ],
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "read_file",
+                    "description": "Read a file",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"path": {"type": "string"}},
+                        "required": ["path"],
+                    },
+                },
+            }],
+            "tool_choice": {"type": "function", "function": {"name": "read_file"}},
+            "parallel_tool_calls": False,
+        }).encode(),
+    )
+
+    payload = json.loads(body.decode())
+    assert rel_path == "/responses"
+    assert payload["tools"] == [{
+        "type": "function",
+        "name": "read_file",
+        "description": "Read a file",
+        "strict": False,
+        "parameters": {
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        },
+    }]
+    assert payload["tool_choice"] == {"type": "function", "name": "read_file"}
+    assert payload["parallel_tool_calls"] is False
+    assert any(item.get("type") == "function_call" for item in payload["input"])
+    assert any(item.get("type") == "function_call_output" for item in payload["input"])
+
+
+def test_codex_adapter_translates_function_call_response_to_chat():
+    adapter = OpenAICodexAdapter()
+    status, _, body = adapter.transform_proxy_response(
+        "/chat/completions",
+        200,
+        {"Content-Type": "application/json"},
+        json.dumps({
+            "id": "resp_tool",
+            "model": "gpt-5.5",
+            "status": "completed",
+            "output": [{
+                "type": "function_call",
+                "id": "fc_123",
+                "call_id": "call_123",
+                "name": "read_file",
+                "arguments": "{\"path\":\"/workspace/input.txt\"}",
+                "status": "completed",
+            }],
+        }).encode(),
+    )
+
+    payload = json.loads(body.decode())
+    assert status == 200
+    choice = payload["choices"][0]
+    assert choice["finish_reason"] == "tool_calls"
+    assert choice["message"]["content"] is None
+    assert choice["message"]["tool_calls"] == [{
+        "id": "call_123",
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "arguments": "{\"path\":\"/workspace/input.txt\"}",
+        },
+    }]
+
+
+def test_codex_adapter_translates_responses_body_to_chat_completion():
+    adapter = OpenAICodexAdapter()
+    status, headers, body = adapter.transform_proxy_response(
+        "/chat/completions",
+        200,
+        {"Content-Type": "application/json"},
+        json.dumps({
+            "id": "resp_123",
+            "model": "gpt-5.5",
+            "status": "completed",
+            "output": [
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": "hi"}],
+                }
+            ],
+            "usage": {"input_tokens": 3, "output_tokens": 2},
+        }).encode(),
+    )
+
+    payload = json.loads(body.decode())
+    assert status == 200
+    assert headers["Content-Type"] == "application/json"
+    assert payload["object"] == "chat.completion"
+    assert payload["choices"][0]["message"]["content"] == "hi"
+    assert payload["usage"] == {
+        "prompt_tokens": 3,
+        "completion_tokens": 2,
+        "total_tokens": 5,
+    }
+
+
+def test_codex_adapter_translates_responses_sse_to_chat_completion():
+    adapter = OpenAICodexAdapter()
+    sse_body = b'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"O"}\n\nevent: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"K"}\n\nevent: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_123","model":"gpt-5.5","status":"completed","output":[],"usage":{"input_tokens":3,"output_tokens":2}}}\n\n'
+
+    status, headers, body = adapter.transform_proxy_response(
+        "/chat/completions",
+        200,
+        {"Content-Type": "text/event-stream"},
+        sse_body,
+    )
+
+    payload = json.loads(body.decode())
+    assert status == 200
+    assert headers["Content-Type"] == "application/json"
+    assert payload["choices"][0]["message"]["content"] == "OK"
+
+
+def test_codex_adapter_streams_responses_sse_as_chat_chunks():
+    async def run():
+        adapter = OpenAICodexAdapter()
+
+        async def chunks():
+            yield b'event: response.created\ndata: {"type":"response.created","response":{"id":"resp_123","model":"gpt-5.5"}}\n\n'
+            yield b'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"O"}\n\n'
+            yield b'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"K"}\n\n'
+            yield b'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_123","model":"gpt-5.5","status":"completed","usage":{"input_tokens":3,"output_tokens":10,"output_tokens_details":{"reasoning_tokens":8}}}}\n\n'
+
+        transformed = adapter.transform_proxy_stream_response(
+            "/chat/completions",
+            200,
+            {"Content-Type": "text/event-stream"},
+            chunks(),
+        )
+        assert transformed is not None
+        status, headers, out_chunks = transformed
+        assert status == 200
+        assert headers["Content-Type"].startswith("text/event-stream")
+        raw = b"".join([chunk async for chunk in out_chunks]).decode()
+        lines = [line for line in raw.splitlines() if line.startswith("data: ")]
+        payloads = [line[6:] for line in lines]
+        assert payloads[-1] == "[DONE]"
+        parsed = [json.loads(payload) for payload in payloads[:-1]]
+        assert parsed[0]["object"] == "chat.completion.chunk"
+        assert parsed[0]["choices"][0]["delta"]["role"] == "assistant"
+        assert "".join(
+            chunk["choices"][0]["delta"].get("content", "")
+            for chunk in parsed
+        ) == "OK"
+        assert parsed[-1]["usage"] == {
+            "prompt_tokens": 3,
+            "completion_tokens": 10,
+            "total_tokens": 13,
+            "completion_tokens_details": {"reasoning_tokens": 8},
+        }
+
+    asyncio.run(run())
+
+
+def test_codex_adapter_streams_function_call_chunks():
+    async def run():
+        adapter = OpenAICodexAdapter()
+
+        async def chunks():
+            yield b'event: response.created\ndata: {"type":"response.created","response":{"id":"resp_tool","model":"gpt-5.5"}}\n\n'
+            yield b'event: response.output_item.added\ndata: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_123","call_id":"call_123","name":"read_file","arguments":""}}\n\n'
+            yield b'event: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","item_id":"fc_123","output_index":0,"delta":"{\\\"path\\\":"}\n\n'
+            yield b'event: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","item_id":"fc_123","output_index":0,"delta":"\\\"/workspace/input.txt\\\"}"}\n\n'
+            yield b'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_tool","model":"gpt-5.5","status":"completed","usage":{"input_tokens":8,"output_tokens":4}}}\n\n'
+
+        transformed = adapter.transform_proxy_stream_response(
+            "/chat/completions",
+            200,
+            {"Content-Type": "text/event-stream"},
+            chunks(),
+        )
+        assert transformed is not None
+        _, _, out_chunks = transformed
+        raw = b"".join([chunk async for chunk in out_chunks]).decode()
+        payloads = [
+            line[6:]
+            for line in raw.splitlines()
+            if line.startswith("data: ") and line[6:] != "[DONE]"
+        ]
+        parsed = [json.loads(payload) for payload in payloads]
+        tool_deltas = [
+            choice["delta"]["tool_calls"][0]
+            for chunk in parsed
+            for choice in chunk["choices"]
+            if choice["delta"].get("tool_calls")
+        ]
+        assert tool_deltas[0]["id"] == "call_123"
+        assert tool_deltas[0]["function"]["name"] == "read_file"
+        assert "".join(delta["function"].get("arguments", "") for delta in tool_deltas) == (
+            '{"path":"/workspace/input.txt"}'
+        )
+        assert parsed[-1]["choices"][0]["finish_reason"] == "tool_calls"
+
+    asyncio.run(run())
 
 
 # ---------------------------------------------------------------------------
