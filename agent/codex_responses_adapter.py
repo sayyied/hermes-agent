@@ -252,11 +252,12 @@ def _responses_tools(tools: Optional[List[Dict[str, Any]]] = None) -> Optional[L
         name = fn.get("name")
         if not isinstance(name, str) or not name.strip():
             continue
+        strict = fn.get("strict")
         converted.append({
             "type": "function",
             "name": name,
             "description": fn.get("description", ""),
-            "strict": False,
+            "strict": strict if isinstance(strict, bool) else False,
             "parameters": fn.get("parameters", {"type": "object", "properties": {}}),
         })
     return converted or None

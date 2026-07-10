@@ -673,6 +673,7 @@ def test_codex_adapter_translates_chat_tools_and_tool_history():
         json.dumps({
             "model": "gpt-5.5",
             "messages": [
+                {"role": "developer", "content": "Use only the declared tools."},
                 {"role": "user", "content": "Read the file"},
                 {
                     "role": "assistant",
@@ -693,6 +694,7 @@ def test_codex_adapter_translates_chat_tools_and_tool_history():
                 "function": {
                     "name": "read_file",
                     "description": "Read a file",
+                    "strict": True,
                     "parameters": {
                         "type": "object",
                         "properties": {"path": {"type": "string"}},
@@ -711,7 +713,7 @@ def test_codex_adapter_translates_chat_tools_and_tool_history():
         "type": "function",
         "name": "read_file",
         "description": "Read a file",
-        "strict": False,
+        "strict": True,
         "parameters": {
             "type": "object",
             "properties": {"path": {"type": "string"}},
@@ -720,6 +722,7 @@ def test_codex_adapter_translates_chat_tools_and_tool_history():
     }]
     assert payload["tool_choice"] == {"type": "function", "name": "read_file"}
     assert payload["parallel_tool_calls"] is False
+    assert payload["instructions"] == "Use only the declared tools."
     assert any(item.get("type") == "function_call" for item in payload["input"])
     assert any(item.get("type") == "function_call_output" for item in payload["input"])
 
@@ -734,14 +737,22 @@ def test_codex_adapter_translates_function_call_response_to_chat():
             "id": "resp_tool",
             "model": "gpt-5.5",
             "status": "completed",
-            "output": [{
-                "type": "function_call",
-                "id": "fc_123",
-                "call_id": "call_123",
-                "name": "read_file",
-                "arguments": "{\"path\":\"/workspace/input.txt\"}",
-                "status": "completed",
-            }],
+            "output": [
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": "I will inspect."}],
+                },
+                {
+                    "type": "function_call",
+                    "id": "fc_123",
+                    "call_id": "call_123",
+                    "name": "read_file",
+                    "arguments": "{\"path\":\"/workspace/input.txt\"}",
+                    "status": "completed",
+                },
+            ],
         }).encode(),
     )
 
@@ -749,7 +760,7 @@ def test_codex_adapter_translates_function_call_response_to_chat():
     assert status == 200
     choice = payload["choices"][0]
     assert choice["finish_reason"] == "tool_calls"
-    assert choice["message"]["content"] is None
+    assert choice["message"]["content"] == "I will inspect."
     assert choice["message"]["tool_calls"] == [{
         "id": "call_123",
         "type": "function",
@@ -860,7 +871,7 @@ def test_codex_adapter_streams_function_call_chunks():
             yield b'event: response.created\ndata: {"type":"response.created","response":{"id":"resp_tool","model":"gpt-5.5"}}\n\n'
             yield b'event: response.output_item.added\ndata: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_123","call_id":"call_123","name":"read_file","arguments":""}}\n\n'
             yield b'event: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","item_id":"fc_123","output_index":0,"delta":"{\\\"path\\\":"}\n\n'
-            yield b'event: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","item_id":"fc_123","output_index":0,"delta":"\\\"/workspace/input.txt\\\"}"}\n\n'
+            yield b'event: response.output_item.done\ndata: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_123","call_id":"call_123","name":"read_file","arguments":"{\\\"path\\\":\\\"/workspace/input.txt\\\"}"}}\n\n'
             yield b'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_tool","model":"gpt-5.5","status":"completed","usage":{"input_tokens":8,"output_tokens":4}}}\n\n'
 
         transformed = adapter.transform_proxy_stream_response(

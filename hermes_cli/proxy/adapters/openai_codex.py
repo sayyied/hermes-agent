@@ -134,6 +134,8 @@ async def _responses_sse_to_chat_sse(chunks: AsyncIterator[bytes]) -> AsyncItera
     sent_done = False
     saw_tool_call = False
     tool_indexes: Dict[str, int] = {}
+    tool_headers: set[str] = set()
+    tool_arguments: Dict[str, str] = {}
 
     async def emit_event(event: Dict[str, Any]) -> list[bytes]:
         nonlocal response_id, model, sent_role, sent_done, saw_tool_call
@@ -164,6 +166,8 @@ async def _responses_sse_to_chat_sse(chunks: AsyncIterator[bytes]) -> AsyncItera
             arguments = item.get("arguments")
             if not isinstance(arguments, str):
                 arguments = ""
+            tool_headers.add(item_key)
+            tool_arguments[item_key] = arguments
             out.append(_sse(_chat_stream_chunk(
                 response_id=response_id,
                 model=model,
@@ -188,9 +192,8 @@ async def _responses_sse_to_chat_sse(chunks: AsyncIterator[bytes]) -> AsyncItera
                 )))
                 sent_role = True
             item_key = str(event.get("item_id") or f"output-{event.get('output_index', 0)}")
-            index = tool_indexes.setdefault(
-                item_key, int(event.get("output_index") or len(tool_indexes))
-            )
+            index = tool_indexes.setdefault(item_key, len(tool_indexes))
+            tool_arguments[item_key] = tool_arguments.get(item_key, "") + event["delta"]
             out.append(_sse(_chat_stream_chunk(
                 response_id=response_id,
                 model=model,
@@ -206,16 +209,17 @@ async def _responses_sse_to_chat_sse(chunks: AsyncIterator[bytes]) -> AsyncItera
             and item.get("type") == "function_call"
         ):
             item_key = str(item.get("id") or item.get("call_id") or f"tool-{len(tool_indexes)}")
-            if item_key not in tool_indexes:
-                if not sent_role:
-                    out.append(_sse(_chat_stream_chunk(
-                        response_id=response_id, model=model, delta={"role": "assistant"}
-                    )))
-                    sent_role = True
-                index = tool_indexes.setdefault(item_key, len(tool_indexes))
-                arguments = item.get("arguments")
-                if not isinstance(arguments, str):
-                    arguments = json.dumps(arguments or {}, ensure_ascii=False)
+            if not sent_role:
+                out.append(_sse(_chat_stream_chunk(
+                    response_id=response_id, model=model, delta={"role": "assistant"}
+                )))
+                sent_role = True
+            index = tool_indexes.setdefault(item_key, len(tool_indexes))
+            arguments = item.get("arguments")
+            if not isinstance(arguments, str):
+                arguments = json.dumps(arguments or {}, ensure_ascii=False)
+            emitted = tool_arguments.get(item_key, "")
+            if item_key not in tool_headers:
                 out.append(_sse(_chat_stream_chunk(
                     response_id=response_id,
                     model=model,
@@ -229,6 +233,19 @@ async def _responses_sse_to_chat_sse(chunks: AsyncIterator[bytes]) -> AsyncItera
                         },
                     }]},
                 )))
+                tool_headers.add(item_key)
+                tool_arguments[item_key] = arguments
+            elif arguments.startswith(emitted) and len(arguments) > len(emitted):
+                suffix = arguments[len(emitted):]
+                out.append(_sse(_chat_stream_chunk(
+                    response_id=response_id,
+                    model=model,
+                    delta={"tool_calls": [{
+                        "index": index,
+                        "function": {"arguments": suffix},
+                    }]},
+                )))
+                tool_arguments[item_key] = arguments
             saw_tool_call = True
         elif event_type == "response.output_text.delta" and isinstance(event.get("delta"), str):
             if not sent_role:
@@ -481,7 +498,7 @@ class OpenAICodexAdapter(UpstreamAdapter):
         instructions = "\n\n".join(
             str(message.get("content") or "")
             for message in messages
-            if isinstance(message, dict) and message.get("role") == "system"
+            if isinstance(message, dict) and message.get("role") in {"system", "developer"}
         ).strip()
 
         response_payload: Dict[str, Any] = {
@@ -560,10 +577,9 @@ class OpenAICodexAdapter(UpstreamAdapter):
 
         chat_message: Dict[str, Any] = {
             "role": "assistant",
-            "content": msg.content or "",
+            "content": msg.content or (None if msg.tool_calls else ""),
         }
         if msg.tool_calls:
-            chat_message["content"] = None
             chat_message["tool_calls"] = [
                 {
                     "id": call.id,
