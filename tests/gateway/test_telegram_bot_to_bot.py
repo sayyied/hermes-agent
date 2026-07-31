@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import MessageEvent, MessageType
-from gateway.platforms.telegram import TelegramAdapter
+from plugins.platforms.telegram.adapter import TelegramAdapter
 from gateway.session import SessionSource
 from gateway.telegram_b2b import (
     BotToBotEnvelope,
@@ -356,7 +356,7 @@ def test_guard_rejects_duplicate_ttl_depth_trace_root_lifetime_chain_count_and_r
 
 
 def _make_adapter(extra):
-    from gateway.platforms.telegram import TelegramAdapter
+    from plugins.platforms.telegram.adapter import TelegramAdapter
 
     adapter = object.__new__(TelegramAdapter)
     adapter.platform = Platform.TELEGRAM
@@ -373,7 +373,7 @@ def _make_adapter(extra):
 
 
 def test_telegram_event_marks_bot_origin_with_username_and_id():
-    from gateway.platforms.telegram import TelegramAdapter
+    from plugins.platforms.telegram.adapter import TelegramAdapter
 
     adapter = _make_adapter({})
     adapter._dm_topics = {}

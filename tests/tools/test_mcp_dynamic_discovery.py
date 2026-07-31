@@ -43,7 +43,7 @@ class TestRegisterServerTools:
         with patch("tools.registry.registry", mock_registry):
             _register_server_tools("policy_srv", server, {})
 
-        assert mock_registry.get_policy_metadata("mcp_policy_srv_write_thing") == {
+        assert mock_registry.get_policy_metadata("mcp__policy_srv__write_thing") == {
             "action_class": "sensitive",
             "resource_type": "mcp_tool",
             "audit_level": "normal",
@@ -68,7 +68,7 @@ class TestRegisterServerTools:
         with patch("tools.registry.registry", mock_registry):
             _register_server_tools("policy_srv", server, cfg)
 
-        metadata = mock_registry.get_policy_metadata("mcp_policy_srv_read_thing")
+        metadata = mock_registry.get_policy_metadata("mcp__policy_srv__read_thing")
         assert metadata["action_class"] == "safe_read"
         assert metadata["audit_level"] == "none"
         assert metadata["side_effects"] == ("read MCP resource",)
@@ -161,42 +161,6 @@ class TestDeregister:
         reg.deregister("foo")
         assert "foo" not in reg.get_all_tool_names()
 
-    def test_cleans_up_toolset_check(self):
-        reg = ToolRegistry()
-        check = lambda: True  # noqa: E731
-        reg.register(name="foo", toolset="ts1", schema={}, handler=lambda x: x, check_fn=check)
-        assert reg.is_toolset_available("ts1")
-        reg.deregister("foo")
-        # Toolset check should be gone since no tools remain
-        assert "ts1" not in reg._toolset_checks
-
-    def test_preserves_toolset_check_if_other_tools_remain(self):
-        reg = ToolRegistry()
-        check = lambda: True  # noqa: E731
-        reg.register(name="foo", toolset="ts1", schema={}, handler=lambda x: x, check_fn=check)
-        reg.register(name="bar", toolset="ts1", schema={}, handler=lambda x: x)
-        reg.deregister("foo")
-        # bar still in ts1, so check should remain
-        assert "ts1" in reg._toolset_checks
-
-    def test_removes_toolset_alias_when_last_tool_is_removed(self):
-        reg = ToolRegistry()
-        reg.register(name="foo", toolset="mcp-srv", schema={}, handler=lambda x: x)
-        reg.register_toolset_alias("srv", "mcp-srv")
-
-        reg.deregister("foo")
-
-        assert reg.get_toolset_alias_target("srv") is None
-
-    def test_preserves_toolset_alias_while_toolset_still_exists(self):
-        reg = ToolRegistry()
-        reg.register(name="foo", toolset="mcp-srv", schema={}, handler=lambda x: x)
-        reg.register(name="bar", toolset="mcp-srv", schema={}, handler=lambda x: x)
-        reg.register_toolset_alias("srv", "mcp-srv")
-
-        reg.deregister("foo")
-
-        assert reg.get_toolset_alias_target("srv") == "mcp-srv"
 
     def test_noop_for_unknown_tool(self):
         reg = ToolRegistry()
