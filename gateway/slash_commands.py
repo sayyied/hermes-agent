@@ -561,9 +561,39 @@ class GatewaySlashCommandsMixin:
                 context_used = _int_value(getattr(ctx, "last_prompt_tokens", 0))
                 context_total = _int_value(getattr(ctx, "context_length", 0))
 
-        model_name = model_name or _clean_str(session_row.get("model"))
-        provider_name = provider_name or _clean_str(session_row.get("billing_provider"))
-        base_url = base_url or _clean_str(session_row.get("billing_base_url"))
+        # Between turns there may be no resident agent. In that case prefer
+        # the current session-scoped /model override over historical billing
+        # metadata from an earlier provider call. Otherwise /model can report
+        # the new route while /status incorrectly reports the old provider.
+        session_override: dict[str, Any] = {}
+        overrides = getattr(self, "_session_model_overrides", None)
+        if isinstance(overrides, dict):
+            candidate = overrides.get(session_key)
+            if isinstance(candidate, dict):
+                session_override = candidate
+
+        persisted_override = getattr(session_entry, "model_override", None)
+        if not isinstance(persisted_override, dict):
+            persisted_override = {}
+
+        model_name = (
+            model_name
+            or _clean_str(session_override.get("model"))
+            or _clean_str(persisted_override.get("model"))
+            or _clean_str(session_row.get("model"))
+        )
+        provider_name = (
+            provider_name
+            or _clean_str(session_override.get("provider"))
+            or _clean_str(persisted_override.get("provider"))
+            or _clean_str(session_row.get("billing_provider"))
+        )
+        base_url = (
+            base_url
+            or _clean_str(session_override.get("base_url"))
+            or _clean_str(persisted_override.get("base_url"))
+            or _clean_str(session_row.get("billing_base_url"))
+        )
         context_used = context_used or _int_value(getattr(session_entry, "last_prompt_tokens", 0))
 
         user_config: dict[str, Any] = {}

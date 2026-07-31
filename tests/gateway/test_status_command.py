@@ -61,6 +61,7 @@ def _make_runner(session_entry: SessionEntry, *, platform: Platform = Platform.T
     runner._session_db._db.get_session.return_value = None
     runner._reasoning_config = None
     runner._provider_routing = {}
+    runner._session_model_overrides = {}
     runner._fallback_model = None
     runner._agent_cache = {}
     runner._agent_cache_lock = MagicMock()
@@ -246,6 +247,47 @@ async def test_status_command_includes_persisted_model_and_context_when_agent_no
     assert "**Model:** `openai/gpt-persisted` (openai-codex)" in result
     assert "**Context:** 24,000 / 272,000 (9%)" in result
     assert "**Cumulative API tokens (re-sent each call):** 2,500" in result
+
+
+@pytest.mark.asyncio
+async def test_status_command_prefers_persisted_model_override_over_stale_billing_provider_after_restart(monkeypatch):
+    session_entry = SessionEntry(
+        session_key=build_session_key(_make_source()),
+        session_id="sess-1",
+        created_at=datetime.now(),
+        updated_at=datetime.now(),
+        platform=Platform.TELEGRAM,
+        chat_type="dm",
+        total_tokens=0,
+        model_override={
+            "model": "gpt-5.6-sol",
+            "provider": "openai-codex",
+            "base_url": "https://chatgpt.com/backend-api/codex",
+        },
+    )
+    runner = _make_runner(session_entry)
+    runner._session_db._db.get_session.return_value = {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "reasoning_tokens": 0,
+        "model": "gpt-5.6-sol",
+        "billing_provider": "openrouter",
+        "billing_base_url": "https://openrouter.ai/api/v1",
+    }
+    # A fresh gateway process has not yet rehydrated the persisted override
+    # into the in-memory map.
+    assert runner._session_model_overrides == {}
+    monkeypatch.setattr(
+        "gateway.run._load_gateway_config",
+        lambda: {"model": {"context_length": 372_000}},
+    )
+
+    result = await runner._handle_message(_make_event("/status"))
+
+    assert "**Model:** `gpt-5.6-sol` (openai-codex)" in result
+    assert "openrouter" not in result
 
 
 @pytest.mark.asyncio
