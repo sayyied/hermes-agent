@@ -36,7 +36,6 @@ import queue
 import re
 import shlex
 import site
-import subprocess
 import sys
 import signal
 import threading
@@ -81,21 +80,70 @@ _TELEGRAM_COMMAND_MENTION_RE = re.compile(r"(?<![\w:/])/([A-Za-z0-9][A-Za-z0-9_-
 _GATEWAY_HYGIENE_PLATFORM = "gateway_hygiene"
 
 
+_GIT_SHA_CACHE_TTL_SECS = 10.0
+
+
 def _read_git_head_sha(repo_root: Path) -> Optional[str]:
-    """Return the repository HEAD SHA, or None outside a readable Git checkout."""
+    """Return HEAD directly, including worktree and packed-ref layouts."""
     try:
-        result = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=repo_root,
-            text=True,
-            capture_output=True,
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+        git_dir = repo_root / ".git"
+        if git_dir.is_file():
+            try:
+                content = git_dir.read_text().strip()
+                if content.startswith("gitdir:"):
+                    git_dir = Path(content.split(":", 1)[1].strip())
+                    if not git_dir.is_absolute():
+                        git_dir = (repo_root / git_dir).resolve()
+            except OSError:
+                return None
+        if not git_dir.is_dir():
+            return None
+
+        common_dir = git_dir
+        commondir_file = git_dir / "commondir"
+        if commondir_file.is_file():
+            try:
+                rel = commondir_file.read_text().strip()
+                candidate = (git_dir / rel).resolve() if rel else git_dir
+                if candidate.is_dir():
+                    common_dir = candidate
+            except OSError:
+                pass
+
+        head_path = git_dir / "HEAD"
+        if not head_path.is_file():
+            return None
+        head_content = head_path.read_text().strip()
+        if not head_content.startswith("ref:"):
+            return head_content or None
+
+        ref_rel = head_content.split(":", 1)[1].strip()
+        bases = (git_dir, common_dir) if git_dir != common_dir else (git_dir,)
+        for base in bases:
+            ref_path = base / ref_rel
+            if ref_path.is_file():
+                try:
+                    sha = ref_path.read_text().strip()
+                except OSError:
+                    continue
+                if sha:
+                    return sha
+
+        packed = common_dir / "packed-refs"
+        if packed.is_file():
+            try:
+                for line in packed.read_text().splitlines():
+                    line = line.strip()
+                    if not line or line.startswith("#") or line.startswith("^"):
+                        continue
+                    parts = line.split(None, 1)
+                    if len(parts) == 2 and parts[1] == ref_rel:
+                        return parts[0] or None
+            except OSError:
+                return None
         return None
-    sha = result.stdout.strip()
-    return sha if result.returncode == 0 and re.fullmatch(r"[0-9a-fA-F]{40,64}", sha) else None
+    except Exception:
+        return None
 
 
 _TELEGRAM_NOISY_STATUS_RE = re.compile(
@@ -7032,10 +7080,10 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
             )
 
     def _current_git_sha_cached(self) -> Optional[str]:
-        """Read HEAD at most once every two seconds for inbound-message checks."""
+        """Read HEAD with a short TTL to avoid per-message filesystem churn."""
         now = time.time()
         cached_at = float(getattr(self, "_cached_current_sha_at", 0.0) or 0.0)
-        if now - cached_at >= 2.0:
+        if now - cached_at >= _GIT_SHA_CACHE_TTL_SECS:
             repo_root = getattr(
                 self,
                 "_repo_root_for_staleness",
