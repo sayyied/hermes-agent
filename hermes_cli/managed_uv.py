@@ -664,6 +664,12 @@ def _smoke_candidate_venv(venv_dir: Path) -> tuple[bool, str, SQLiteRuntimeInfo 
         )
 
     check = (
+        "import sqlite3\n"
+        "_fts_db = sqlite3.connect(':memory:')\n"
+        "try:\n"
+        "    _fts_db.execute('CREATE VIRTUAL TABLE _hermes_fts5_probe USING fts5(body)')\n"
+        "finally:\n"
+        "    _fts_db.close()\n"
         "import dotenv, fastapi, openai, prompt_toolkit, pydantic, rich, uvicorn, yaml\n"
         "import hermes_state\n"
     )

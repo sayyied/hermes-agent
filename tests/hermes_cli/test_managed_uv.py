@@ -554,6 +554,39 @@ class TestRuntimeCutover:
         assert not list(runtime_root.glob("venv-rejected-*"))
 
 
+class TestCandidateRuntimeSmoke:
+    def test_rejects_safe_sqlite_without_fts5(self, tmp_path):
+        """A patched SQLite is not usable by Hermes if FTS5 is missing."""
+        import subprocess
+
+        from hermes_cli.managed_uv import _smoke_candidate_venv
+
+        candidate = tmp_path / "venv-candidate"
+        python = candidate / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_text("candidate", encoding="utf-8")
+        safe = _runtime_info(python, (3, 51, 3))
+        missing_fts5 = subprocess.CompletedProcess(
+            args=[],
+            returncode=1,
+            stdout="",
+            stderr="sqlite3.OperationalError: no such module: fts5\n",
+        )
+
+        with patch(
+            "hermes_cli.managed_uv.probe_sqlite_runtime", return_value=safe
+        ), patch(
+            "hermes_cli.managed_uv.subprocess.run", return_value=missing_fts5
+        ) as mock_run:
+            ok, detail, info = _smoke_candidate_venv(candidate)
+
+        assert ok is False
+        assert detail == "sqlite3.OperationalError: no such module: fts5"
+        assert info == safe
+        smoke_script = mock_run.call_args.args[0][-1]
+        assert "CREATE VIRTUAL TABLE _hermes_fts5_probe USING fts5(body)" in smoke_script
+
+
 
 
 # ---------------------------------------------------------------------------
