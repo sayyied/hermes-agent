@@ -6,6 +6,7 @@ Triggers reflection after task completion based on configured criteria.
 
 import logging
 import asyncio
+import os
 from typing import Dict, Any, Optional
 from datetime import datetime, timedelta
 
@@ -294,6 +295,29 @@ def on_response_generate(
         logger.debug(f"Guardrail check failed: {e}")
     
     return response_text
+
+
+def reconcile_corrected_response(
+    messages: list,
+    original_response: str,
+    corrected_response: str,
+) -> bool:
+    """Replace the last matching assistant response after guardrail correction.
+
+    Returns True when history was changed. A no-op correction or a history
+    without the original assistant response remains untouched.
+    """
+    if corrected_response == original_response:
+        return False
+    for message in reversed(messages):
+        if (
+            isinstance(message, dict)
+            and message.get("role") == "assistant"
+            and message.get("content") == original_response
+        ):
+            message["content"] = corrected_response
+            return True
+    return False
 
 
 def _notify_learning_event(title: str, details: str):

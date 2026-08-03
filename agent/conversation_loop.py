@@ -7227,12 +7227,13 @@ def run_conversation(
     # the final response before it is returned or synced to external memory.
     if final_response and not interrupted:
         try:
-            from agent.learning_hooks import on_response_generate
+            from agent.learning_hooks import on_response_generate, reconcile_corrected_response
 
             all_tool_calls = []
             for m in messages:
                 if isinstance(m, dict) and m.get("role") == "assistant" and m.get("tool_calls"):
                     all_tool_calls.extend(m["tool_calls"])
+            _uncorrected_final_response = final_response
             final_response = on_response_generate(
                 agent,
                 response_text=final_response,
@@ -7244,6 +7245,15 @@ def run_conversation(
                     "model": agent.model,
                     "completed": not failed and not interrupted,
                 },
+            )
+            # Keep resumable history aligned with the text actually delivered.
+            # The model response is appended before this post-generation hook,
+            # so a guardrail correction must replace that matching assistant
+            # message rather than leaving stale pre-correction text in history.
+            reconcile_corrected_response(
+                messages,
+                _uncorrected_final_response,
+                final_response,
             )
         except Exception as exc:
             logger.debug("Guardrails check failed: %s", exc)

@@ -2887,11 +2887,6 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
             pass
         return result
 
-    if function_name == "memory" or (agent._memory_manager and agent._memory_manager.has_tool(function_name)):
-        policy_error = _authorize_memory_tool(agent, function_name, function_args, effective_task_id, tool_call_id)
-        if policy_error:
-            return policy_error
-
     if function_name == "todo":
         def _execute(next_args: dict) -> Any:
             from tools.todo_tool import todo_tool as _todo_tool
@@ -2926,6 +2921,15 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
             )
     elif function_name == "memory":
         def _execute(next_args: dict) -> Any:
+            policy_error = _authorize_memory_tool(
+                agent,
+                function_name,
+                next_args,
+                effective_task_id,
+                tool_call_id,
+            )
+            if policy_error:
+                return policy_error
             target = next_args.get("target", "memory")
             operations = next_args.get("operations")
             from tools.memory_tool import memory_tool as _memory_tool
@@ -2952,6 +2956,15 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
             return _finish_agent_tool(result, next_args)
     elif agent._memory_manager and agent._memory_manager.has_tool(function_name):
         def _execute(next_args: dict) -> Any:
+            policy_error = _authorize_memory_tool(
+                agent,
+                function_name,
+                next_args,
+                effective_task_id,
+                tool_call_id,
+            )
+            if policy_error:
+                return policy_error
             return _finish_agent_tool(agent._memory_manager.handle_tool_call(function_name, next_args), next_args)
     elif function_name == "clarify":
         def _execute(next_args: dict) -> Any:
