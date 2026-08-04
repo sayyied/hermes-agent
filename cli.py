@@ -15051,7 +15051,7 @@ class HermesCLI(CLIAgentSetupMixin, CLICommandsMixin, CLIBillingMixin):
         try:
             from agent.curator import maybe_run_curator
             maybe_run_curator(
-                idle_for_seconds=float("inf"),  # CLI startup = fully idle
+                idle_for_seconds=None,  # unknown is not evidence of required idleness
                 on_summary=lambda msg: self._console_print(
                     f"[dim #6b7684]💾 {msg}[/]"
                 ),

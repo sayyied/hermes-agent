@@ -267,23 +267,17 @@ def _backdate(u, name: str, days: int, *, use_count: int = 1):
 
 
 
-def test_candidate_list_marks_cron_referenced_skills(curator_env, monkeypatch):
-    """The LLM review candidate list flags cron-referenced skills so the
-    review pass knows not to prune them."""
+def test_candidate_list_excludes_nonmutable_candidates(curator_env, monkeypatch):
+    """Dormant review input contains only canonical mutable candidates."""
     c = curator_env["curator"]
-    u = curator_env["usage"]
-    skills_dir = curator_env["home"] / "skills"
-    _write_skill(skills_dir, "cron-dep")
-    _write_skill(skills_dir, "plain")
-    _backdate(u, "cron-dep", 1)
-    _backdate(u, "plain", 1)
-    monkeypatch.setattr(c, "_cron_referenced_skills", lambda: {"cron-dep"})
-
+    monkeypatch.setattr(c, "generate_dry_run_plan", lambda: {
+        "mutable_candidates": [{
+            "canonical_id": "local:plain", "name": "plain", "current_state": "active"
+        }]
+    })
     listing = c._render_candidate_list()
-    cron_line = next(l for l in listing.splitlines() if l.startswith("- cron-dep"))
-    plain_line = next(l for l in listing.splitlines() if l.startswith("- plain"))
-    assert "cron=yes" in cron_line
-    assert "cron=no" in plain_line
+    assert "local:plain" in listing
+    assert "cron-dep" not in listing
 
 
 
@@ -626,19 +620,13 @@ def test_state_atomic_write_no_tmp_leftovers(curator_env):
 
 
 
-def test_curator_review_prompt_points_at_existing_tools_only():
-    """The review prompt must rely on existing tools (skill_manage + terminal)
-    and must NOT reference bespoke curator tools that are not registered
-    model tools."""
+def test_curator_review_prompt_is_proposal_only_and_tool_free():
     from agent.curator import CURATOR_REVIEW_PROMPT
-    assert "skills_list" in CURATOR_REVIEW_PROMPT
-    assert "skill_view" in CURATOR_REVIEW_PROMPT
-    assert "read-only" in CURATOR_REVIEW_PROMPT.lower()
-    assert "approval" in CURATOR_REVIEW_PROMPT.lower()
-    # These would be nice but aren't actually registered as tools — the
-    # curator uses skill_manage + terminal mv instead.
-    assert "archive_skill" not in CURATOR_REVIEW_PROMPT
-    assert "pin_skill" not in CURATOR_REVIEW_PROMPT
+    lower = CURATOR_REVIEW_PROMPT.lower()
+    assert "do not call tools" in lower
+    assert "suggested plan changes only" in lower
+    assert "no archive quota" in lower
+    assert "skill_manage" not in lower
 
 
 def test_curator_does_not_instruct_model_to_pin():
@@ -658,43 +646,18 @@ def test_curator_does_not_instruct_model_to_pin():
     )
 
 
-def test_curator_review_prompt_is_umbrella_first():
-    """The curator prompt must push umbrella-building / class-level thinking,
-    not pair-level 'are these two the same?' analysis."""
+def test_curator_review_prompt_forbids_consolidation_actions():
     from agent.curator import CURATOR_REVIEW_PROMPT
     lower = CURATOR_REVIEW_PROMPT.lower()
-    # Must frame the task as active umbrella-building, not a passive audit.
-    assert "umbrella" in lower, (
-        "must use UMBRELLA framing — the class-first abstraction the curator "
-        "is designed to produce"
-    )
-    # Must tell the reviewer not to stop at pair-level distinctness.
-    assert "class" in lower, "must reference class-level thinking"
-    # Must cover the three consolidation methods explicitly
-    assert "references/" in CURATOR_REVIEW_PROMPT, (
-        "must name references/ as a demotion target for session-specific content"
-    )
-    # templates/ and scripts/ make the umbrella a real class-level skill
-    assert "templates/" in CURATOR_REVIEW_PROMPT
-    assert "scripts/" in CURATOR_REVIEW_PROMPT
-    # Must say the counter argument: usage=0 is not a reason to skip
-    assert "use_count" in CURATOR_REVIEW_PROMPT or "counter" in lower, (
-        "must pre-empt the 'usage counters are zero, I can't judge' bailout"
-    )
+    assert "do not call tools" in lower
+    assert "consolidate" in lower
+    assert "apply actions" in lower
 
 
-def test_curator_review_prompt_offers_support_file_actions():
-    """Support-file demotion (references/templates/scripts) must be one of
-    the three consolidation methods, alongside merge-into-existing and
-    create-new-umbrella."""
+def test_curator_review_prompt_does_not_offer_support_file_writes():
     from agent.curator import CURATOR_REVIEW_PROMPT
-    # Support-file demotion remains part of the recommendation vocabulary,
-    # but writes are routed through a reviewed approval/apply plan, not direct
-    # model tool calls.
-    assert "references/" in CURATOR_REVIEW_PROMPT
-    assert "templates/" in CURATOR_REVIEW_PROMPT
-    assert "scripts/" in CURATOR_REVIEW_PROMPT
-    assert "create a new umbrella" in CURATOR_REVIEW_PROMPT.lower()
+    for path in ("references/", "templates/", "scripts/"):
+        assert path not in CURATOR_REVIEW_PROMPT
 
 
 
@@ -983,7 +946,7 @@ def test_review_fork_uses_runtime_model_and_output_cap(curator_env, monkeypatch)
 
 
 
-def test_review_fork_restricts_toolsets_to_skills_and_terminal(curator_env, monkeypatch):
+def test_review_fork_has_no_advertised_toolsets(curator_env, monkeypatch):
     """The curator LLM fork must advertise only the skills + terminal toolsets.
 
     Without ``enabled_toolsets=["skills", "terminal"]`` on the AIAgent(...) call
@@ -1024,12 +987,7 @@ def test_review_fork_restricts_toolsets_to_skills_and_terminal(curator_env, monk
 
     # error is None proves the fork was actually constructed (capture ran).
     assert meta.get("error") is None, meta.get("error")
-    assert captured.get("enabled_toolsets") == ["skills", "terminal"], (
-        "curator review fork did not pass enabled_toolsets=['skills', "
-        "'terminal'] to AIAgent; the full default tool catalog (plus lcm_* "
-        "context_engine tools) would be advertised; got "
-        f"{captured.get('enabled_toolsets')!r}"
-    )
+    assert captured.get("enabled_toolsets") == []
 
 
 def test_review_fork_toolset_surface_is_skills_plus_terminal():

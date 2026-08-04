@@ -190,7 +190,8 @@ def test_dry_run_plan_skips_protected_and_writes_no_state(tmp_path, monkeypatch)
     assert after == before
     proposed = {(x["name"], x["action"]) for x in plan["proposed_actions"]}
     blocked = {(x["name"], x["action"]) for x in plan["skipped_blocked_actions"]}
-    assert ("ordinary-skill", "archive") in proposed
+    assert not proposed
+    assert ("ordinary-skill", "archive") in blocked
     assert ("hermes-upgrade-safe", "archive") in blocked
     protected = next(x for x in plan["skipped_blocked_actions"] if x["name"] == "hermes-upgrade-safe")
     assert protected["blocked_reasons"]
@@ -228,7 +229,7 @@ def test_legacy_approval_file_is_read_only_and_rechecks_approval(tmp_path, monke
         curator.apply_approved_plan(approval)
         assert False, "unapproved file should be refused"
     except ValueError as e:
-        assert "not approved" in str(e)
+        assert "invalid plan schema" in str(e)
 
     data = json.loads(approval.read_text(encoding="utf-8"))
     data["approved"] = True
@@ -237,7 +238,7 @@ def test_legacy_approval_file_is_read_only_and_rechecks_approval(tmp_path, monke
         curator.apply_approved_plan(approval)
         assert False, "legacy approval files must not apply mutations"
     except ValueError as e:
-        assert "legacy curator approval files are read-only" in str(e)
+        assert "invalid plan schema" in str(e)
 
     assert (tmp_path / "skills" / "custom" / "ordinary-skill" / "SKILL.md").exists()
     assert not (tmp_path / "skills" / ".archive" / "ordinary-skill").exists()
@@ -323,7 +324,7 @@ def test_empty_allowlist_blocks_approved_apply(tmp_path, monkeypatch):
 
     plan = curator.generate_dry_run_plan(now=datetime(2026, 5, 1, tzinfo=timezone.utc))
     assert plan["proposed_actions"] == []
-    assert plan["skipped_blocked_actions"][0]["blocked_reasons"] == ["no-allowlist-configured"]
+    assert "no-allowlist-configured" in plan["skipped_blocked_actions"][0]["blocked_reasons"]
 
     approval = tmp_path / "PLAN.json"
     action_id = "manual-action-not-in-current-plan"
@@ -342,11 +343,11 @@ def test_empty_allowlist_blocks_approved_apply(tmp_path, monkeypatch):
             "approved": True,
         }],
     }), encoding="utf-8")
-    result = curator.apply_approved_plan(approval, approved_action_ids=[action_id])
-
-    assert result["counts"]["archived"] == 0
-    assert result["counts"]["skipped"] == 1
-    assert "not in current dry-run plan" in result["details"][0]["reason"]
+    try:
+        curator.apply_approved_plan(approval, approved_action_ids=[action_id])
+        assert False, "manually constructed non-schema plan must refuse"
+    except ValueError as exc:
+        assert "invalid plan schema" in str(exc)
     assert (tmp_path / "skills" / "custom" / "ordinary-skill" / "SKILL.md").exists()
     assert not (tmp_path / "skills" / ".archive").exists()
 
@@ -355,7 +356,7 @@ def test_run_curator_review_writes_approval_file_without_skill_mutation(tmp_path
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     (tmp_path / "skills").mkdir()
     (tmp_path / "config.yaml").write_text(
-        "curator:\n  enabled: true\n  stale_after_days: 30\n  archive_after_days: 90\n  allowlist:\n    - ordinary-skill\n",
+        "curator:\n  enabled: true\n  stale_after_days: 30\n  archive_after_days: 9999\n  allowlist:\n    - ordinary-skill\n",
         encoding="utf-8",
     )
     _write_skill(tmp_path, "custom/ordinary-skill", "ordinary-skill")
@@ -425,7 +426,7 @@ def test_enabled_curator_due_scheduler_run_writes_plan_only_and_never_applies(tm
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     (tmp_path / "skills").mkdir()
     (tmp_path / "config.yaml").write_text(
-        "curator:\n  enabled: true\n  interval_hours: 1\n  min_idle_hours: 0\n  stale_after_days: 30\n  archive_after_days: 90\n  allowlist:\n    - ordinary-skill\n",
+        "curator:\n  enabled: true\n  interval_hours: 1\n  min_idle_hours: 0\n  stale_after_days: 30\n  archive_after_days: 9999\n  allowlist:\n    - ordinary-skill\n",
         encoding="utf-8",
     )
     _write_skill(tmp_path, "custom/ordinary-skill", "ordinary-skill")
@@ -452,7 +453,7 @@ def test_enabled_curator_due_scheduler_run_writes_plan_only_and_never_applies(tm
     assert approval["mode"] == "curator-approval-plan"
     assert approval["dry_run"] is True
     assert approval["counts"]["proposed_actions"] == 1
-    assert approval["proposed_actions"][0]["action"] == "archive"
+    assert approval["proposed_actions"][0]["action"] == "mark_stale"
     state = json.loads((tmp_path / "skills" / ".curator_state").read_text(encoding="utf-8"))
     assert state["run_count"] == 1
     assert state["last_approval_path"] == str(approval_path)
@@ -471,7 +472,7 @@ def test_phase3_policy_blocks_exact_wildcard_path_pinned_and_denylist_precedence
         "curator:\n"
         "  enabled: false\n"
         "  stale_after_days: 30\n"
-        "  archive_after_days: 90\n"
+        "  archive_after_days: 9999\n"
         "  allowlist:\n"
         "    - ordinary-skill\n"
         "    - honcho-risk\n"
@@ -504,12 +505,12 @@ def test_phase3_policy_blocks_exact_wildcard_path_pinned_and_denylist_precedence
     candidates = {x["name"]: x["blocked_reasons"] for x in plan["candidates"]}
 
     assert mutable == {"ordinary-skill"}
-    assert ("ordinary-skill", "archive") in {(x["name"], x["action"]) for x in plan["proposed_actions"]}
+    assert ("ordinary-skill", "mark_stale") in {(x["name"], x["action"]) for x in plan["proposed_actions"]}
     assert "denylisted" in skipped["honcho-risk"]
     assert any(reason.startswith("protected-prefix:honcho-") for reason in skipped["honcho-risk"])
     assert "protected-path-config" in skipped["path-protected-skill"]
     assert "pinned" in candidates["pinned-skill"]
-    assert "protected-name" in skipped["hermes-upgrade-safe"]
+    assert any(reason.startswith("protected-prefix:hermes-") for reason in skipped["hermes-upgrade-safe"])
     assert "hermes-upgrade-safe" not in mutable
 
 
@@ -541,10 +542,8 @@ def test_phase3_bundled_and_hub_skills_are_not_mutable_candidates(tmp_path, monk
     candidates = {x["name"] for x in plan["candidates"]}
     mutable = {x["name"] for x in plan["mutable_candidates"]}
 
-    assert candidates == {"ordinary-skill"}
+    assert candidates == {"bundled-skill", "hub-skill", "ordinary-skill"}
     assert mutable == {"ordinary-skill"}
-    assert "bundled-skill" not in candidates
-    assert "hub-skill" not in candidates
 
 
 def test_phase3_llm_candidate_list_excludes_protected_skills(tmp_path, monkeypatch):
@@ -569,7 +568,7 @@ def test_phase3_llm_candidate_list_excludes_protected_skills(tmp_path, monkeypat
     assert "ordinary-skill" in mutable_section
     assert "hermes-upgrade-safe" not in mutable_section
     assert "hermes-upgrade-safe" in rendered
-    assert "protected-name" in rendered
+    assert "protected-prefix:hermes-" in rendered
 
 
 def test_phase3_audit_reports_policy_blocked_mutable_candidates(tmp_path, monkeypatch):
@@ -609,7 +608,7 @@ def test_phase4_write_approval_plan_creates_plan_json_and_md_without_skill_mutat
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     (tmp_path / "skills").mkdir()
     (tmp_path / "config.yaml").write_text(
-        "curator:\n  enabled: false\n  stale_after_days: 30\n  archive_after_days: 90\n  allowlist:\n    - ordinary-skill\n",
+        "curator:\n  enabled: false\n  stale_after_days: 30\n  archive_after_days: 9999\n  allowlist:\n    - ordinary-skill\n",
         encoding="utf-8",
     )
     _write_skill(tmp_path, "custom/ordinary-skill", "ordinary-skill")
@@ -626,12 +625,12 @@ def test_phase4_write_approval_plan_creates_plan_json_and_md_without_skill_mutat
     saved = json.loads(plan_path.read_text(encoding="utf-8"))
 
     assert after_skills == before_skills
-    assert plan_path == tmp_path / "logs" / "curator" / plan["plan_id"] / "PLAN.json"
+    assert plan_path == tmp_path / "logs" / "curator" / plan["plan_id"].replace(":", "-") / "PLAN.json"
     assert (plan_path.parent / "PLAN.md").exists()
     assert saved["mode"] == "curator-approval-plan"
     assert saved["dry_run"] is True
     assert saved["proposed_actions"][0]["action_id"]
-    assert saved["proposed_actions"][0]["risk"] == "high"
+    assert saved["proposed_actions"][0]["risk"] == "low"
     assert saved["proposed_actions"][0]["approved"] is False
     assert not (tmp_path / "skills" / ".archive").exists()
 
@@ -676,26 +675,21 @@ def test_phase4_archive_requires_action_id_and_per_action_approval(tmp_path, mon
 
     plan_path = curator.write_approval_plan(curator.generate_dry_run_plan(now=datetime(2026, 5, 1, tzinfo=timezone.utc)))
     data = json.loads(plan_path.read_text(encoding="utf-8"))
-    action_id = data["proposed_actions"][0]["action_id"]
-
-    refused = curator.apply_approved_plan(plan_path, approved_action_ids=[action_id])
-    assert refused["counts"]["archived"] == 0
-    assert refused["counts"]["skipped"] == 1
-    assert "per-action approved=true" in refused["details"][0]["reason"]
+    assert data["proposed_actions"] == []
+    blocked = next(row for row in data["skipped_blocked_actions"] if row["name"] == "ordinary-skill")
+    assert blocked["action"] == "archive"
+    assert blocked["executable"] is False
+    assert "archive-execution-disabled-in-phase-2" in blocked["blocked_reasons"]
+    assert curator.apply_approved_plan(plan_path, approved_action_ids=[])["counts"]["archived"] == 0
     assert (tmp_path / "skills" / "custom" / "ordinary-skill" / "SKILL.md").exists()
-
-    data["proposed_actions"][0]["approved"] = True
-    plan_path.write_text(json.dumps(data), encoding="utf-8")
-    applied = curator.apply_approved_plan(plan_path, approved_action_ids=[action_id])
-    assert applied["counts"]["archived"] == 1
-    assert (tmp_path / "skills" / ".archive" / "ordinary-skill").exists()
+    assert not (tmp_path / "skills" / ".archive").exists()
 
 
 def test_phase4_manually_edited_plan_cannot_apply_protected_skill(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     (tmp_path / "skills").mkdir()
     (tmp_path / "config.yaml").write_text(
-        "curator:\n  enabled: false\n  stale_after_days: 30\n  archive_after_days: 90\n  allowlist:\n    - ordinary-skill\n    - hermes-upgrade-safe\n",
+        "curator:\n  enabled: false\n  stale_after_days: 30\n  archive_after_days: 9999\n  allowlist:\n    - ordinary-skill\n    - hermes-upgrade-safe\n",
         encoding="utf-8",
     )
     _write_skill(tmp_path, "custom/ordinary-skill", "ordinary-skill")
@@ -714,14 +708,13 @@ def test_phase4_manually_edited_plan_cannot_apply_protected_skill(tmp_path, monk
     action["name"] = "hermes-upgrade-safe"
     action["skill"] = "hermes-upgrade-safe"
     action["path"] = str(tmp_path / "skills" / "devops" / "hermes-upgrade-safe")
-    action["approved"] = True
     plan_path.write_text(json.dumps(data), encoding="utf-8")
 
-    result = curator.apply_approved_plan(plan_path, approved_action_ids=[action_id])
-
-    assert result["counts"]["archived"] == 0
-    assert result["counts"]["skipped"] == 1
-    assert "not in current dry-run plan" in result["details"][0]["reason"]
+    try:
+        curator.apply_approved_plan(plan_path, approved_action_ids=[action_id])
+        assert False, "edited plan must be rejected"
+    except ValueError as exc:
+        assert "invalid plan action schema" in str(exc)
     assert (tmp_path / "skills" / "devops" / "hermes-upgrade-safe" / "SKILL.md").exists()
     assert not (tmp_path / "skills" / ".archive" / "hermes-upgrade-safe").exists()
 
@@ -793,14 +786,14 @@ def test_phase5a_max_actions_per_run_caps_selected_actions(tmp_path, monkeypatch
     plan_path = curator.write_approval_plan(curator.generate_dry_run_plan(now=datetime(2026, 5, 1, tzinfo=timezone.utc)))
     data = json.loads(plan_path.read_text(encoding="utf-8"))
     ids = [a["action_id"] for a in data["proposed_actions"]]
-    result = curator.apply_approved_plan(plan_path, approved_action_ids=ids)
+    try:
+        curator.apply_approved_plan(plan_path, approved_action_ids=ids)
+        assert False, "multi-action invocation must refuse atomically"
+    except ValueError as exc:
+        assert "exactly one" in str(exc)
 
-    assert result["counts"]["checked"] == 2
-    assert result["counts"]["marked_stale"] == 1
-    assert result["counts"]["skipped"] == 1
-    assert "max_actions_per_run exceeded" in result["details"][-1]["reason"]
     states = {r["name"]: r["state"] for r in skill_usage.agent_created_report()}
-    assert sorted(states.values()).count("stale") == 1
+    assert sorted(states.values()).count("stale") == 0
 
 
 def test_phase5a_archive_blocked_by_zero_archive_cap(tmp_path, monkeypatch):
@@ -819,13 +812,11 @@ def test_phase5a_archive_blocked_by_zero_archive_cap(tmp_path, monkeypatch):
 
     plan_path = curator.write_approval_plan(curator.generate_dry_run_plan(now=datetime(2026, 5, 1, tzinfo=timezone.utc)))
     data = json.loads(plan_path.read_text(encoding="utf-8"))
-    data["proposed_actions"][0]["approved"] = True
-    plan_path.write_text(json.dumps(data), encoding="utf-8")
-    result = curator.apply_approved_plan(plan_path, approved_action_ids=[data["proposed_actions"][0]["action_id"]])
+    assert data["proposed_actions"] == []
+    blocked = next(row for row in data["skipped_blocked_actions"] if row["name"] == "disposable-curator-test-skill")
+    assert blocked["action"] == "archive"
+    assert "archive-execution-disabled-in-phase-2" in blocked["blocked_reasons"]
 
-    assert result["counts"]["archived"] == 0
-    assert result["counts"]["skipped"] == 1
-    assert "archive block" in result["details"][0]["reason"]
     assert (tmp_path / "skills" / "custom" / "disposable-curator-test-skill" / "SKILL.md").exists()
     assert not (tmp_path / "skills" / ".archive").exists()
 
@@ -854,9 +845,9 @@ def test_phase5a_disposable_metadata_action_and_rollback_reactivate(tmp_path, mo
     assert (tmp_path / "skills" / "custom" / "disposable-curator-test-skill" / "SKILL.md").exists()
 
     usage = skill_usage.load_usage()
-    usage["disposable-curator-test-skill"]["last_used_at"] = "2026-05-02T00:00:00+00:00"
+    usage["disposable-curator-test-skill"]["last_used_at"] = datetime.now(timezone.utc).isoformat()
     skill_usage.save_usage(usage)
-    rollback_plan = curator.generate_dry_run_plan(now=datetime(2026, 5, 2, tzinfo=timezone.utc))
+    rollback_plan = curator.generate_dry_run_plan()
     rollback_action = rollback_plan["proposed_actions"][0]
     assert rollback_action["action"] == "reactivate"
     rollback_path = curator.write_approval_plan(rollback_plan)
@@ -1075,10 +1066,11 @@ def test_phase5f_plan_embedded_approved_action_ids_are_ignored(tmp_path, monkeyp
     data["approved_action_ids"] = [action_id]
     plan_path.write_text(json.dumps(data), encoding="utf-8")
 
-    result = curator.apply_approved_plan(plan_path)
-
-    assert result["counts"]["checked"] == 0
-    assert result["details"] == []
+    try:
+        curator.apply_approved_plan(plan_path)
+        assert False, "unknown embedded approval field must be rejected"
+    except ValueError as exc:
+        assert "invalid plan schema" in str(exc)
     assert skill_usage.load_usage()["disposable-curator-test-skill"]["state"] == "active"
 
 

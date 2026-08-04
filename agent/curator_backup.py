@@ -39,6 +39,7 @@ we leave it alone.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -197,6 +198,7 @@ def _write_manifest(dest: Path, reason: str, archive_path: Path,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "archive": archive_path.name,
         "archive_bytes": archive_path.stat().st_size,
+        "archive_sha256": hashlib.sha256(archive_path.read_bytes()).hexdigest(),
         "skill_files": skills_counted,
     }
     if cron_info is not None:

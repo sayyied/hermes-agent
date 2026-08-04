@@ -1,22 +1,11 @@
-"""Curator — background skill maintenance orchestrator.
+"""Curator — fail-closed skill inventory and lifecycle planning.
 
-The curator is an auxiliary-model task that periodically reviews agent-created
-skills and maintains the collection. It runs inactivity-triggered (no cron
-daemon): when the agent is idle and the last curator run was longer than
-``interval_hours`` ago, ``maybe_run_curator()`` spawns a forked AIAgent to do
-the review.
-
-Responsibilities:
-  - Auto-transition lifecycle states based on derived skill activity timestamps
-  - Spawn a background review agent that can pin / archive / consolidate /
-    patch agent-created skills via skill_manage
-  - Persist curator state (last_run_at, paused, etc.) in .curator_state
-
-Strict invariants:
-  - Only touches agent-created skills (see tools/skill_usage.is_agent_created)
-  - Never auto-deletes — only archives. Archive is recoverable.
-  - Pinned skills bypass all auto-transitions
-  - Uses the auxiliary client; never touches the main session's prompt cache
+Inventory, audit, and plan generation are read-only. Scheduled and manual
+review entry points may persist scheduler metadata and approval reports, but
+never apply lifecycle transitions. The only executable Curator mutations are
+one explicitly selected ``mark_stale`` or ``reactivate`` action after fresh
+canonical-inventory validation, backup, locked CAS, and post-write checks.
+Archive execution and LLM/terminal mutation authority are disabled.
 """
 
 from __future__ import annotations
@@ -32,6 +21,16 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set
 
 from hermes_constants import get_hermes_home
 from tools import skill_usage
+from agent import curator_approval as _approval
+
+generate_read_only_audit = _approval.generate_read_only_audit
+render_read_only_audit_markdown = _approval.render_read_only_audit_markdown
+write_read_only_audit_report = _approval.write_read_only_audit_report
+generate_dry_run_plan = _approval.generate_dry_run_plan
+write_approval_plan = _approval.write_approval_plan
+write_dry_run_plan = _approval.write_dry_run_plan
+apply_approved_plan = _approval.apply_approved_plan
+CURATOR_REVIEW_MAX_ITERATIONS = _approval.CURATOR_REVIEW_MAX_ITERATIONS
 from utils import atomic_json_write
 
 logger = logging.getLogger(__name__)
@@ -71,10 +70,8 @@ DEFAULT_INTERVAL_HOURS = 24 * 7  # 7 days
 DEFAULT_MIN_IDLE_HOURS = 2
 DEFAULT_STALE_AFTER_DAYS = 30
 DEFAULT_ARCHIVE_AFTER_DAYS = 90
-# Consolidation (the LLM umbrella-building fork) is OFF by default. The
-# deterministic inactivity prune (apply_automatic_transitions) still runs
-# whenever the curator is enabled; only the opinionated, aux-model-cost
-# consolidation pass is opt-in.
+# Retained for v0.20 configuration compatibility. Review entry points are
+# plan-only and do not execute consolidation.
 DEFAULT_CONSOLIDATE = False
 
 
@@ -136,40 +133,15 @@ def is_paused() -> bool:
 # ---------------------------------------------------------------------------
 
 def _load_config() -> Dict[str, Any]:
-    """Read curator.* config from the active HERMES_HOME/config.yaml.
+    """Return direct, fail-closed effective Curator config without bootstrap."""
+    return _approval.effective_config()
 
-    Avoid cached global config during tests/profile checks so explicit per-home
-    curator.enabled values are honored.
-    """
-    try:
-        from hermes_cli.config import load_config_readonly
-        cfg = load_config_readonly()
-    except Exception as e:
-        logger.debug("Failed to load config for curator: %s", e)
-        return {}
-    if not isinstance(cfg, dict):
-        return {}
-    cur = cfg.get("curator") or {}
-    if not isinstance(cur, dict):
-        return {}
-    return cur
 
 
 def is_enabled() -> bool:
-    """Default OFF unless config explicitly opts in."""
-    cfg = _load_config()
-    if "enabled" not in cfg:
-        try:
-            from hermes_cli.config import load_config_readonly
+    """Default OFF unless direct per-home config explicitly opts in."""
+    return bool(_approval.effective_config().get("enabled", False))
 
-            raw = load_config_readonly()
-            if isinstance(raw, dict):
-                direct = raw.get("curator") or {}
-                if isinstance(direct, dict) and "enabled" in direct:
-                    return bool(direct.get("enabled"))
-        except Exception:
-            pass
-    return bool(cfg.get("enabled", False))
 
 
 def get_interval_hours() -> int:
@@ -318,101 +290,19 @@ def _cron_referenced_skills() -> Set[str]:
 
 
 def apply_automatic_transitions(now: Optional[datetime] = None) -> Dict[str, int]:
-    """Walk every curator-managed skill and move active/stale/archived based on
-    the latest real activity timestamp. Pinned skills are never touched.
+    """Compatibility shell: calculate transitions without mutating anything."""
+    plan = generate_dry_run_plan(now=now)
+    actions = (plan.get("proposed_actions") or []) + (plan.get("skipped_blocked_actions") or [])
+    return {
+        "checked": int((plan.get("counts") or {}).get("candidates", 0)),
+        "marked_stale": 0,
+        "archived": 0,
+        "reactivated": 0,
+        "seeded": 0,
+        "unsafe_auto_apply_ignored": int(bool(_approval.effective_config().get("unsafe_auto_apply_ignored"))),
+        "approval_required": len(actions),
+    }
 
-    Built-ins (eligible only when ``curator.prune_builtins`` is on) are seeded
-    with a baseline record the first time they're seen so their inactivity
-    clock starts NOW rather than at epoch — a long-unused built-in is therefore
-    archived only after a fresh ``archive_after_days`` of non-use, not on the
-    first pass after the flag flips on.
-
-    Returns a counter dict describing what changed.
-    """
-    from tools import skill_usage as _u
-
-    if now is None:
-        now = datetime.now(timezone.utc)
-    stale_cutoff = now - timedelta(days=get_stale_after_days())
-    archive_cutoff = now - timedelta(days=get_archive_after_days())
-
-    cron_referenced = _cron_referenced_skills()
-    prune_builtins = get_prune_builtins()
-
-    counts = {"marked_stale": 0, "archived": 0, "reactivated": 0, "checked": 0, "seeded": 0, "approval_required": 0}
-    _raw_usage = _u.load_usage()
-
-    for row in _u.curated_report():
-        counts["checked"] += 1
-        name = row["name"]
-        if row.get("pinned"):
-            continue
-
-        # Travis safety: bundled skills are not mutated by automatic transitions;
-        # Curator reports/plans only unless explicitly approved elsewhere.
-        if prune_builtins and getattr(_u, "is_bundled", lambda _n: False)(name):
-            continue
-
-        # A skill referenced by any cron job (incl. paused/disabled) is in
-        # use by definition — resuming or the next fire must find it. The
-        # scheduler only bumps usage when a job actually fires, so jobs that
-        # fire less often than archive_after_days, paused jobs, and far-future
-        # one-shots would otherwise have their skills aged out from under
-        # them. Treat referenced skills like pinned: never auto-transition.
-        if name in cron_referenced:
-            continue
-
-        # First sight of a curation-eligible skill with no persisted record
-        # (e.g. a newly-eligible built-in): anchor its clock to now and defer.
-        if not row.get("_persisted", True):
-            _u.seed_record_if_missing(name)
-            counts["seeded"] += 1
-            continue
-
-        last_activity = _parse_iso(row.get("last_activity_at"))
-        # If never active, treat created_at as the anchor so new skills don't
-        # immediately archive themselves.
-        anchor = last_activity or _parse_iso(row.get("created_at")) or now
-        if anchor.tzinfo is None:
-            anchor = anchor.replace(tzinfo=timezone.utc)
-
-        current = row.get("state", _u.STATE_ACTIVE)
-
-        # Compatibility safety: old usage records without an explicit use_count
-        # are treated as report-only so historical skills are not mutated just
-        # because the schema predates the counter.
-        _raw_rec = _raw_usage.get(name) or {}
-        if (
-            "use_count" not in _raw_rec
-            or (int(_raw_rec.get("use_count", 0) or 0) == 0 and _raw_rec.get("last_used_at"))
-        ):
-            continue
-
-        # Never-used skills (use_count == 0) get a grace floor: don't archive
-        # one until it is at least stale_after_days old. A use=0 skill is
-        # absence of evidence, not evidence of staleness — a skill created
-        # recently may simply not have had its trigger come up yet.
-        never_used = int(row.get("use_count", 0) or 0) == 0
-        if never_used and anchor > stale_cutoff:
-            # Younger than the stale window — leave it alone entirely.
-            if current == _u.STATE_STALE:
-                _u.set_state(name, _u.STATE_ACTIVE)
-                counts["reactivated"] += 1
-            continue
-
-        if anchor <= archive_cutoff and current != _u.STATE_ARCHIVED:
-            ok, _msg = _u.archive_skill(name)
-            if ok:
-                counts["archived"] += 1
-        elif anchor <= stale_cutoff and current == _u.STATE_ACTIVE:
-            _u.set_state(name, _u.STATE_STALE)
-            counts["marked_stale"] += 1
-        elif anchor > stale_cutoff and current == _u.STATE_STALE:
-            # Skill got used again after being marked stale — reactivate.
-            _u.set_state(name, _u.STATE_ACTIVE)
-            counts["reactivated"] += 1
-
-    return counts
 
 
 # ---------------------------------------------------------------------------
@@ -1503,26 +1393,25 @@ def _render_report_markdown(p: Dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 
 def _render_candidate_list() -> str:
-    """Human/agent-readable list of curator-managed skills with usage stats."""
-    rows = skill_usage.curated_report()
+    """Render canonical mutable and protected evidence for dormant review."""
+    plan = generate_dry_run_plan()
+    rows = plan.get("mutable_candidates") or []
+    excluded = [row for row in (plan.get("candidates") or []) if row.get("blocked_reasons")]
+    lines = ["Mutable Curator candidates:"]
+    lines.extend(
+        f"- {row['canonical_id']} name={row['name']} state={row['current_state']}"
+        for row in rows
+    )
     if not rows:
-        return "No curator-managed skills to review."
-    cron_referenced = _cron_referenced_skills()
-    lines = [f"Curator-managed skills ({len(rows)}):\n"]
-    for r in rows:
-        lines.append(
-            f"- {r['name']}  "
-            f"provenance={r.get('provenance', 'agent')}  "
-            f"state={r['state']}  "
-            f"pinned={'yes' if r.get('pinned') else 'no'}  "
-            f"cron={'yes' if r['name'] in cron_referenced else 'no'}  "
-            f"activity={r.get('activity_count', 0)}  "
-            f"use={r.get('use_count', 0)}  "
-            f"view={r.get('view_count', 0)}  "
-            f"patches={r.get('patch_count', 0)}  "
-            f"last_activity={r.get('last_activity_at') or 'never'}"
+        lines.append("- none")
+    if excluded:
+        lines.append("Excluded skills (evidence only):")
+        lines.extend(
+            f"- {row['canonical_id']} name={row['name']} reasons={','.join(row['blocked_reasons'])}"
+            for row in excluded
         )
-    return "\n".join(lines)
+    return chr(10).join(lines)
+
 
 
 def run_curator_review(
@@ -1531,262 +1420,30 @@ def run_curator_review(
     dry_run: bool = False,
     consolidate: Optional[bool] = None,
 ) -> Dict[str, Any]:
-    """Execute a single curator review pass.
-
-    Steps:
-      1. Apply automatic state transitions (pure, no LLM).
-      2. If consolidation is enabled AND there are agent-created skills, spawn
-         a forked AIAgent that runs the LLM review prompt against the current
-         candidate list.
-      3. Update .curator_state with last_run_at and a one-line summary.
-      4. Invoke *on_summary* with a user-visible description.
-
-    If *synchronous* is True, the LLM review runs in the calling thread; the
-    default is to spawn a daemon thread so the caller returns immediately.
-
-    *consolidate* gates the LLM umbrella-building pass. ``None`` (the default)
-    reads ``curator.consolidate`` from config (OFF by default). Passing
-    ``True``/``False`` overrides the config for this invocation — used by the
-    ``hermes curator run --consolidate`` flag. When consolidation is off, only
-    the deterministic inactivity prune runs and the forked aux-model review is
-    skipped entirely (no aux-model cost).
-
-    If *dry_run* is True, the automatic stale/archive transitions are SKIPPED
-    and the LLM review pass is instructed to produce a report only — no
-    skill_manage mutations, no terminal archive moves. The REPORT.md still
-    gets written and ``state.last_report_path`` still records it so users
-    can read what the curator WOULD have done. A dry-run also honors
-    *consolidate*: when consolidation is off, the preview only reports the
-    deterministic prune candidates.
-    """
-    # Travis safety contract: Curator does not spawn an LLM mutating pass from
-    # automatic/background review. It produces approval-required reports only.
-    consolidate = False
-    start = datetime.now(timezone.utc)
-    if dry_run:
-        # Count candidates without mutating state.
-        try:
-            report = skill_usage.curated_report()
-            counts = {
-                "checked": len(report),
-                "marked_stale": 0,
-                "archived": 0,
-                "reactivated": 0,
-            }
-        except Exception:
-            counts = {"checked": 0, "marked_stale": 0, "archived": 0, "reactivated": 0}
-    else:
-        # Pre-mutation snapshot — best-effort, never blocks the run. A
-        # failed snapshot logs at debug and continues (the alternative is
-        # that a transient disk issue silently disables curator forever,
-        # which is worse). Users who want to require snapshots can disable
-        # curator entirely until they can fix disk space.
-        try:
-            from agent import curator_backup
-            snap = curator_backup.snapshot_skills(reason="pre-curator-run")
-            if snap is not None and on_summary:
-                try:
-                    on_summary(f"curator: snapshot created ({snap.name})")
-                except Exception:
-                    pass
-        except Exception as e:
-            logger.debug("Curator pre-run snapshot failed: %s", e, exc_info=True)
-        counts = apply_automatic_transitions(now=start)
-
-    auto_summary_parts = []
-    if counts["marked_stale"]:
-        auto_summary_parts.append(f"{counts['marked_stale']} marked stale")
-    if counts["archived"]:
-        auto_summary_parts.append(f"{counts['archived']} archived")
-    if counts["reactivated"]:
-        auto_summary_parts.append(f"{counts['reactivated']} reactivated")
-    auto_summary = ", ".join(auto_summary_parts) if auto_summary_parts else "no changes"
-
-    # Persist state before the LLM pass so a crash mid-review still records
-    # the run and doesn't immediately re-trigger. In dry-run we do NOT bump
-    # last_run_at or run_count — a preview shouldn't push the next scheduled
-    # real pass out. We still record a summary so `hermes curator status`
-    # shows that a preview ran.
+    """Generate and persist an approval plan only; never mutate skill state."""
+    del synchronous, dry_run, consolidate
+    plan = generate_dry_run_plan()
+    plan_path = write_approval_plan(plan)
     state = load_state()
-    state["last_run_at"] = start.isoformat()
+    state["last_run_at"] = plan["generated_at"]
     state["run_count"] = int(state.get("run_count", 0)) + 1
-    prefix = "dry-run auto: " if dry_run else "auto: "
-    state["last_run_summary"] = f"{prefix}{auto_summary}"
+    state["last_run_summary"] = f"dry-run approval plan: {(plan.get('counts') or {}).get('proposed_actions', 0)} executable action(s); approval required; no mutations"
+    state["last_report_path"] = str(plan_path.parent)
+    state["last_approval_path"] = str(plan_path)
     save_state(state)
-
-    def _llm_pass():
-        nonlocal auto_summary
-        # Snapshot skill state BEFORE the LLM pass so the report can diff.
+    summary = f"curator: approval required; plan written ({plan['plan_id']}); no mutations"
+    if on_summary:
         try:
-            before_report = skill_usage.curated_report()
+            on_summary(summary)
         except Exception:
-            before_report = []
-        before_names = {r.get("name") for r in before_report if isinstance(r, dict)}
-
-        # Consolidation gate. When off (the default), the curator does ONLY the
-        # deterministic inactivity prune above — no forked aux-model review, no
-        # umbrella-building, no aux-model cost. Record the run, write a report
-        # reflecting the prune-only outcome, and return without spawning a fork.
-        if not consolidate:
-            final_summary = (
-                f"{prefix}{auto_summary}; approval required; llm: skipped (consolidation off)"
-            )
-            llm_meta = {
-                "final": "",
-                "summary": "skipped (consolidation off)",
-                "model": "",
-                "provider": "",
-                "tool_calls": [],
-                "error": None,
-            }
-            elapsed = (datetime.now(timezone.utc) - start).total_seconds()
-            state2 = load_state()
-            state2["last_run_duration_seconds"] = elapsed
-            state2["last_run_summary"] = final_summary
-            try:
-                after_report = skill_usage.curated_report()
-            except Exception:
-                after_report = []
-            try:
-                report_path = _write_run_report(
-                    started_at=start,
-                    elapsed_seconds=elapsed,
-                    auto_counts=counts,
-                    auto_summary=auto_summary,
-                    before_report=before_report,
-                    before_names=before_names,
-                    after_report=after_report,
-                    llm_meta=llm_meta,
-                )
-                if report_path is not None:
-                    state2["last_report_path"] = str(report_path)
-            except Exception as e:
-                logger.debug("Curator report write failed: %s", e, exc_info=True)
-            save_state(state2)
-            if on_summary:
-                try:
-                    on_summary(f"curator: {final_summary}")
-                except Exception:
-                    pass
-            return
-
-        llm_meta: Dict[str, Any] = {}
-        try:
-            candidate_list = _render_candidate_list()
-            if "No agent-created skills" in candidate_list:
-                final_summary = f"{prefix}{auto_summary}; llm: skipped (no candidates)"
-                llm_meta = {
-                    "final": "",
-                    "summary": "skipped (no candidates)",
-                    "model": "",
-                    "provider": "",
-                    "tool_calls": [],
-                    "error": None,
-                }
-            else:
-                # When pruning built-ins is enabled, the candidate list now
-                # includes bundled skills. Override the default "don't touch
-                # bundled" rule for them — but only archiving is permitted, and
-                # hub-installed skills remain strictly off-limits.
-                builtins_note = ""
-                if get_prune_builtins():
-                    builtins_note = (
-                        "\n\nPRUNE-BUILTINS MODE IS ON: bundled built-in skills "
-                        "ARE included in the candidate list below and MAY be "
-                        "archived for staleness/irrelevance, overriding hard "
-                        "rule #1 for bundled skills ONLY. Hub-installed skills "
-                        "remain strictly off-limits. Treat a stale built-in the "
-                        "same as a stale agent-created skill: archive it (never "
-                        "delete). It will be restored on `hermes update` only if "
-                        "the user explicitly restores it."
-                    )
-                if dry_run:
-                    prompt = (
-                        f"{CURATOR_DRY_RUN_BANNER}\n\n"
-                        f"{CURATOR_REVIEW_PROMPT}{builtins_note}\n\n"
-                        f"{candidate_list}"
-                    )
-                else:
-                    prompt = f"{CURATOR_REVIEW_PROMPT}{builtins_note}\n\n{candidate_list}"
-                llm_meta = _run_llm_review(prompt)
-                final_summary = (
-                    f"{prefix}{auto_summary}; llm: {llm_meta.get('summary', 'no change')}"
-                )
-        except Exception as e:
-            logger.debug("Curator LLM pass failed: %s", e, exc_info=True)
-            final_summary = f"{prefix}{auto_summary}; llm: error ({e})"
-            llm_meta = {
-                "final": "",
-                "summary": f"error ({e})",
-                "model": "",
-                "provider": "",
-                "tool_calls": [],
-                "error": str(e),
-            }
-
-        # Append the rename map (`old-name → umbrella`) to the user-visible
-        # summary so people don't have to dig into REPORT.md to find out where
-        # their skills went. Best-effort: classification is pure but never
-        # block the run on a formatting issue.
-        try:
-            rename_lines = _build_rename_summary(
-                before_names=before_names,
-                after_report=skill_usage.curated_report(),
-                tool_calls=llm_meta.get("tool_calls", []) or [],
-                model_final=llm_meta.get("final", "") or "",
-            )
-            if rename_lines:
-                final_summary = f"{final_summary}\n{rename_lines}"
-        except Exception as e:
-            logger.debug("Curator rename summary build failed: %s", e, exc_info=True)
-
-        elapsed = (datetime.now(timezone.utc) - start).total_seconds()
-        state2 = load_state()
-        state2["last_run_duration_seconds"] = elapsed
-        state2["last_run_summary"] = final_summary
-
-        # Write the per-run report. Runs in a best-effort try so a
-        # reporting bug never breaks the curator itself. Report path is
-        # recorded in state so `hermes curator status` can point at it.
-        try:
-            after_report = skill_usage.curated_report()
-        except Exception:
-            after_report = []
-        try:
-            report_path = _write_run_report(
-                started_at=start,
-                elapsed_seconds=elapsed,
-                auto_counts=counts,
-                auto_summary=auto_summary,
-                before_report=before_report,
-                before_names=before_names,
-                after_report=after_report,
-                llm_meta=llm_meta,
-            )
-            if report_path is not None:
-                state2["last_report_path"] = str(report_path)
-        except Exception as e:
-            logger.debug("Curator report write failed: %s", e, exc_info=True)
-
-        save_state(state2)
-
-        if on_summary:
-            try:
-                on_summary(f"curator: {final_summary}")
-            except Exception:
-                pass
-
-    if synchronous:
-        _llm_pass()
-    else:
-        t = threading.Thread(target=_llm_pass, daemon=True, name="curator-review")
-        t.start()
-
+            pass
     return {
-        "started_at": start.isoformat(),
-        "auto_transitions": counts,
-        "summary_so_far": auto_summary,
+        "started_at": plan["generated_at"], "plan_id": plan["plan_id"],
+        "plan_path": str(plan_path), "approval_path": str(plan_path),
+        "summary_so_far": "approval plan only; no mutations",
+        "auto_transitions": {"checked": (plan.get("counts") or {}).get("candidates", 0), "approval_required": 1, "marked_stale": 0, "archived": 0, "reactivated": 0},
     }
+
 
 
 def _resolve_review_runtime(cfg: Dict[str, Any]) -> _ReviewRuntimeBinding:
@@ -1955,13 +1612,10 @@ def _run_llm_review(prompt: str) -> Dict[str, Any]:
             credential_pool=_credential_pool,
             request_overrides=_request_overrides,
             **_agent_kwargs,
-            enabled_toolsets=["skills", "terminal"],
-            # Umbrella-building over a large skill collection is worth a
-            # high iteration ceiling — the pass typically takes 50-100
-            # API calls against hundreds of candidate skills. The
-            # single-session review path caps itself at a much smaller
-            # number because it's not doing a curation sweep.
-            max_iterations=9999,
+            enabled_toolsets=[],
+            # Dormant proposal review remains strictly bounded and has no
+            # terminal/skill mutation authority.
+            max_iterations=_approval.CURATOR_REVIEW_MAX_ITERATIONS,
             quiet_mode=True,
             platform="curator",
             skip_context_files=True,
@@ -2035,17 +1689,35 @@ def maybe_run_curator(
     idle_for_seconds: Optional[float] = None,
     on_summary: Optional[Callable[[str], None]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Best-effort: run a curator pass if all gates pass. Returns the result
-    dict if a pass was started, else None. Never raises."""
+    """Best-effort scheduled plan generation with fail-closed idle gating."""
     try:
         if not should_run_now():
             return None
-        # Idle gating: only enforce when the caller provided a measurement.
-        if idle_for_seconds is not None:
-            min_idle_s = get_min_idle_hours() * 3600.0
-            if idle_for_seconds < min_idle_s:
-                return None
+        min_idle_s = get_min_idle_hours() * 3600.0
+        # Unknown idleness is not evidence that the idle requirement passed.
+        if min_idle_s > 0 and idle_for_seconds is None:
+            return None
+        if idle_for_seconds is not None and idle_for_seconds < min_idle_s:
+            return None
         return run_curator_review(on_summary=on_summary)
     except Exception as e:
         logger.debug("maybe_run_curator failed: %s", e, exc_info=True)
         return None
+
+
+# ---------------------------------------------------------------------------
+# v0.20 fail-closed approval engine (canonical Phase 1 inventory authority)
+# ---------------------------------------------------------------------------
+# Kept at the module boundary so historical helper functions remain import-
+# compatible while every public Curator execution path resolves to the hardened
+# implementation below.
+# A dormant reviewer is proposal-only and has no mutation-oriented pressure.
+CURATOR_REVIEW_PROMPT = """You are reviewing a deterministic Curator approval plan.
+Return observations and suggested plan changes only. There is no archive quota.
+Do not call tools, mutate skills, run terminal commands, archive, prune,
+consolidate, or apply actions.
+"""
+
+
+def get_review_max_iterations() -> int:
+    return int(_approval.effective_config().get("max_iterations", _approval.CURATOR_REVIEW_MAX_ITERATIONS))

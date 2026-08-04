@@ -44,30 +44,30 @@ the `cronjob` tool, the `hermes cron` CLI (`list`, `add`, `edit`,
 
 User docs: https://hermes-agent.nousresearch.com/docs/user-guide/features/cron
 
-### Curator (skill lifecycle)
+### Curator (fail-closed skill maintenance)
 
-Background maintenance for agent-created skills. Tracks usage, marks
-idle skills stale, archives stale ones, keeps a pre-run tar.gz backup
-so nothing is lost.
+Canonical inventory, pure audit, deterministic approval plan, and one-action
+explicit apply. Scheduled checks generate plans only; they never archive,
+prune, consolidate, invoke an LLM reviewer, or apply actions.
 
-- **CLI:** `hermes curator <verb>` — `status`, `usage`, `run`, `pause`,
-  `resume`, `pin`, `unpin`, `archive`, `restore`, `list-archived`, `prune`,
-  `backup`, `rollback`.
-- **Slash:** `/curator <subcommand>` mirrors the CLI.
-- **Scope:** only touches skills with `created_by: "agent"` provenance.
-  Bundled + hub-installed skills are off-limits. **Never deletes** —
-  max destructive action is archive. Pinned skills are exempt from
-  every auto-transition and every LLM review pass.
-- **Cost:** the deterministic inactivity/prune sweep runs for free. The
-  aux-model "consolidate overlapping skills into umbrellas" pass is
-  **off by default** — opt in with `curator.consolidate: true` or
-  `hermes curator run --consolidate`. Routine background curation costs
-  zero tokens.
-- **Telemetry:** sidecar at `~/.hermes/skills/.usage.json` holds
-  per-skill `use_count`, `view_count`, `patch_count`,
-  `last_activity_at`, `state`, `pinned`.
+- **CLI:** `hermes curator <verb>` — `inventory`, `audit`, `plan`, `apply`,
+  `status`, `run`, `pause`, `resume`, `pin`, `unpin`, `adopt`, `backup`,
+  `rollback`, and legacy-archive recovery commands. Direct `archive` and
+  `prune` fail closed.
+- **Scope:** stable source-qualified canonical IDs plus provenance, ownership,
+  source-health, collision, usage-alias, pin, cron, and path protection.
+  Empty allowlists yield no executable candidates.
+- **Apply:** zero actions is a no-op; exactly one `mark_stale` or `reactivate`
+  action may run after strict schema/digest, scope, config, fresh inventory,
+  content, usage, path, and backup validation. Archive is report-only.
+- **Defaults:** disabled, approval required, no terminal, one action, zero
+  archives, first-run archive block, built-in pruning off, empty allowlist.
+- **Telemetry:** `~/.hermes/skills/.usage.json`; apply writes it under lock with
+  atomic replacement, write verification, and exact-byte rollback on failure.
 
-Config: `curator.*` (`enabled`, `interval_hours`, `min_idle_hours`,
+Config: `curator.*` (`enabled`, `require_approval`, `allow_terminal`,
+`allowlist`, `denylist`, `protected_paths`, `max_actions_per_run`,
+`max_archives_per_run`, `interval_hours`, `min_idle_hours`,
 `stale_after_days`, `archive_after_days`, `backup.*`).
 User docs: https://hermes-agent.nousresearch.com/docs/user-guide/features/curator
 

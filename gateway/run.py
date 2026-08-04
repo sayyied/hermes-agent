@@ -26312,7 +26312,7 @@ def _start_gateway_housekeeping(stop_event: threading.Event, adapters=None, loop
             try:
                 from agent.curator import maybe_run_curator
                 maybe_run_curator(
-                    idle_for_seconds=float("inf"),
+                    idle_for_seconds=None,
                     on_summary=lambda msg: logger.info("curator: %s", msg),
                 )
             except Exception as e:

@@ -76,7 +76,7 @@ hermes [global-options] <command> [subcommand/options]
 | `hermes pairing` | Approve or revoke messaging pairing codes. |
 | `hermes skills` | Browse, install, publish, audit, and configure skills. |
 | `hermes bundles` | Group several skills under a single `/<name>` slash command. See [Skill Bundles](../user-guide/features/skills.md#skill-bundles). |
-| `hermes curator` | Background skill maintenance — status, run, pause, pin. See [Curator](../user-guide/features/curator.md). |
+| `hermes curator` | Fail-closed skill inventory, audit, approval planning, and bounded apply. See [Curator](../user-guide/features/curator.md). |
 | `hermes journey` (aliases `learning`, `memory-graph`) | Timeline of learned skills + memories over time. |
 | `hermes memory` | Configure external memory provider. Plugin-specific subcommands (e.g. `hermes honcho`) register automatically when their provider is active. |
 | `hermes acp` | Run Hermes as an ACP server for editor integration. |
@@ -1218,31 +1218,32 @@ In a chat session, `/bundles` lists installed bundles and `/<bundle-name>` loads
 hermes curator <subcommand>
 ```
 
-The curator is an auxiliary-model background task that periodically reviews agent-created skills, prunes stale ones, consolidates overlaps, and archives obsolete skills. Bundled and hub-installed skills are never touched. Archives are recoverable; auto-deletion never happens.
+The curator is a fail-closed maintenance layer: canonical inventory → read-only audit → deterministic approval plan → explicit bounded apply. Scheduled and manual `run` commands generate plans only. No automatic archive, prune, consolidation, or LLM mutation pass exists.
 
 | Subcommand | Description |
 |------------|-------------|
-| `status` | Show curator status and skill stats |
-| `run` | Trigger a curator review now (blocks until the LLM pass finishes) |
-| `run --background` | Start the LLM pass in a background thread and return immediately |
-| `run --dry-run` | Preview only — produce the review report with no mutations |
-| `backup` | Take a manual tar.gz snapshot of `~/.hermes/skills/` (curator also snapshots automatically before every real run) |
-| `rollback` | Restore `~/.hermes/skills/` from a snapshot (defaults to newest) |
-| `rollback --list` | List available snapshots |
-| `rollback --id <ts>` | Restore a specific snapshot by id |
-| `rollback -y` | Skip the confirmation prompt |
-| `pause` | Pause the curator until resumed |
-| `resume` | Resume a paused curator |
-| `pin <skill>` | Pin a skill so the curator never auto-transitions it |
-| `unpin <skill>` | Unpin a skill |
-| `restore <skill>` | Restore an archived skill |
-| `archive <skill>` | Archive a skill manually |
-| `prune` | Manually prune skills the curator would normally clean up |
-| `list-archived` | List archived skills (recoverable via `restore`) |
+| `inventory [--json] [--output FILE]` | Build the canonical source-qualified skill inventory; optional output refuses overwrite |
+| `audit [--json] [--write]` | Generate a pure read-only audit; `--write` writes only a unique report |
+| `plan [--json] [--write]` | Generate a deterministic approval plan; `--write` writes `PLAN.json` and `PLAN.md` without overwriting |
+| `apply --plan FILE [--action-id ID]` | Revalidate and apply zero or exactly one approved `mark_stale`/`reactivate` action |
+| `status` | Show Curator status and skill stats |
+| `run` / `run --dry-run` | Generate an approval plan only; `--dry-run` is retained for compatibility |
+| `backup` | Take a manual tar.gz snapshot of `~/.hermes/skills/` |
+| `rollback` / `rollback --list` | Restore from or list snapshots |
+| `rollback --id <id>` | Restore a specific snapshot |
+| `pause` / `resume` | Pause or resume scheduled plan generation |
+| `pin <skill>` / `unpin <skill>` | Manage explicit protection policy |
+| `adopt <skill>` / `list-unmanaged` | Manage explicit Curator ownership policy |
+| `restore <skill>` / `list-archived` | Recover or list legacy archived skills |
+| `archive <skill>` / `prune` | Disabled; fail closed and direct the operator to plan/apply |
 
-On a fresh install the first scheduled pass is deferred by one full `interval_hours` (7 days by default) — the gateway will not curate immediately on the first tick after `hermes update`. Use `hermes curator run --dry-run` to preview before that happens.
+Archive execution is disabled; archive candidates are report-only.
 
-See [Curator](../user-guide/features/curator.md) for behavior and config.
+Curator defaults to `enabled: false`, `require_approval: true`, `allow_terminal: false`, `max_actions_per_run: 1`, `max_archives_per_run: 0`, `first_run_archive_block: true`, `prune_builtins: false`, and an empty allowlist. Empty allowlists yield no executable actions. `HERMES_CURATOR_ENABLED=0` blocks apply.
+
+On a fresh install, the first scheduler observation records only scheduler metadata and waits one full interval. Later eligible scheduler ticks write approval plans only; unknown idleness never satisfies an idle requirement.
+
+See [Curator](../user-guide/features/curator.md) for the validation, backup, rollback, and policy contract.
 
 ## `hermes moa`
 

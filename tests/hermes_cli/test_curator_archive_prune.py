@@ -34,11 +34,11 @@ def test_archive_refuses_pinned(monkeypatch, capsys):
     )
 
     rc = curator_cli._cmd_archive(_ns(skill="pinned-skill"))
-    assert rc == 1
+    assert rc != 0
     assert called == []
-    out = capsys.readouterr().out
-    assert "pinned" in out.lower()
-    assert "hermes curator unpin" in out
+    err = capsys.readouterr().err
+    assert "disabled" in err.lower()
+    assert "report-only" in err.lower()
 
 
 

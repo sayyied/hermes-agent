@@ -1,7 +1,8 @@
 """CLI subcommand: `hermes curator <subcommand>`.
 
-Thin shell around agent/curator.py and tools/skill_usage.py. Renders a status
-table, triggers a run, pauses/resumes, and pins/unpins skills.
+Thin shell around agent/curator.py, tools/skill_usage.py, and the independent
+read-only skill inventory. Renders status, inventory, usage, and lifecycle
+commands.
 
 This module intentionally has no side effects at import time — main.py wires
 the argparse subparsers on demand.
@@ -212,65 +213,35 @@ def _cmd_status(args) -> int:
 
 
 def _cmd_run(args) -> int:
+    """Generate an approval plan only; never run a mutation or LLM pass."""
     from agent import curator
-    if not curator.is_enabled():
-        print("curator: disabled via config; enable with `curator.enabled: true`")
-        return 1
 
-    dry = bool(getattr(args, "dry_run", False))
-    background = bool(getattr(args, "background", False))
-    synchronous = bool(getattr(args, "synchronous", False)) or not background
-    # --consolidate forces the LLM umbrella-building pass on for this run,
-    # overriding the config default (off). When the flag is absent, pass None
-    # so run_curator_review reads curator.consolidate from config.
-    consolidate = True if bool(getattr(args, "consolidate", False)) else None
-    if dry:
-        print("curator: running DRY-RUN (report only, no mutations)...")
-    else:
-        print("curator: running review pass...")
-    if consolidate is None and not curator.get_consolidate():
+    if bool(getattr(args, "background", False)):
         print(
-            "curator: consolidation is off — running prune-only "
-            "(deterministic stale/archive). Pass --consolidate or set "
-            "`curator.consolidate: true` to enable the LLM merge pass."
+            "curator: --background is disabled for deterministic plan generation; "
+            "run `hermes curator plan --write` instead",
+            file=sys.stderr,
         )
+        return 2
+    if bool(getattr(args, "consolidate", False)):
+        print(
+            "curator: --consolidate is disabled; the Curator reviewer has no "
+            "mutation authority",
+            file=sys.stderr,
+        )
+        return 2
 
-    def _on_summary(msg: str) -> None:
-        print(msg)
+    if bool(getattr(args, "dry_run", False)):
+        print("curator: generating dry-run approval plan (no mutations)...")
+    else:
+        print("curator: generating approval plan (approval required; no mutations)...")
 
-    result = curator.run_curator_review(
-        on_summary=_on_summary,
-        synchronous=synchronous,
-        dry_run=dry,
-        consolidate=consolidate,
-    )
-    auto = result.get("auto_transitions", {})
-    if auto:
-        if dry:
-            print(
-                f"auto (preview): {auto.get('checked', 0)} candidate skill(s) "
-                "— no transitions applied in dry-run"
-            )
-        else:
-            print(
-                f"auto: checked={auto.get('checked', 0)} "
-                f"stale={auto.get('marked_stale', 0)} "
-                f"archived={auto.get('archived', 0)} "
-                f"reactivated={auto.get('reactivated', 0)}"
-            )
-    if not synchronous:
-        print("llm pass running in background — check `hermes curator status` later")
-    if dry:
-        if synchronous:
-            print(
-                "dry-run: no changes applied. Read the report with "
-                "`hermes curator status` and run `hermes curator run` (no flag) to apply."
-            )
-        else:
-            print(
-                "dry-run: no changes applied. When the report lands, read it with "
-                "`hermes curator status` and run `hermes curator run` (no flag) to apply."
-            )
+    try:
+        result = curator.run_curator_review(synchronous=True, dry_run=True)
+    except Exception as exc:
+        print(f"curator: run failed closed: {exc}", file=sys.stderr)
+        return 1
+    print(f"curator: PLAN.json: {result['plan_path']}")
     return 0
 
 
@@ -409,7 +380,11 @@ def _cmd_audit(args) -> int:
     """Generate a read-only Curator audit without running mutation paths."""
     from agent import curator
 
-    payload = curator.generate_read_only_audit()
+    try:
+        payload = curator.generate_read_only_audit()
+    except Exception as exc:
+        print(f"curator: audit failed closed: {exc}", file=sys.stderr)
+        return 1
     if args.write:
         output_dir = Path(args.output_dir).expanduser() if args.output_dir else None
         report_dir = curator.write_read_only_audit_report(payload, output_dir=output_dir)
@@ -427,12 +402,16 @@ def _cmd_plan(args) -> int:
     """Generate a Curator dry-run plan without mutating skills or state."""
     from agent import curator
 
-    plan = curator.generate_dry_run_plan()
+    try:
+        plan = curator.generate_dry_run_plan()
+    except Exception as exc:
+        print(f"curator: plan failed closed: {exc}", file=sys.stderr)
+        return 1
     if args.write:
         output_dir = Path(args.output_dir).expanduser() if args.output_dir else None
         approval_path = curator.write_dry_run_plan(plan, output_dir=output_dir)
         print(f"curator: approval plan written to {approval_path}")
-        print("curator: review PLAN.md/PLAN.json, set per-action approved=true for high-risk/archive actions, then run `hermes curator apply --plan <PLAN.json> --action-id <id>`")
+        print("curator: review PLAN.md/PLAN.json, then pass exactly one action id to `hermes curator apply --plan <PLAN.json> --action-id <id>`")
         return 0
 
     if args.format == "json":
@@ -482,17 +461,13 @@ def _cmd_apply(args) -> int:
 
 
 def _cmd_archive(args) -> int:
-    """Manually archive an agent-created skill. Refuses if pinned."""
-    from tools import skill_usage
-    if skill_usage.get_record(args.skill).get("pinned"):
-        print(
-            f"curator: '{args.skill}' is pinned — unpin first with "
-            f"`hermes curator unpin {args.skill}`"
-        )
-        return 1
-    ok, msg = skill_usage.archive_skill(args.skill)
-    print(f"curator: {msg}")
-    return 0 if ok else 1
+    """Refuse the legacy direct archive bypass."""
+    print(
+        "curator: direct archive is disabled; archive proposals are report-only "
+        "and cannot execute in this capability version",
+        file=sys.stderr,
+    )
+    return 2
 
 
 def _idle_days(record: dict) -> Optional[int]:
@@ -510,71 +485,13 @@ def _idle_days(record: dict) -> Optional[int]:
 
 
 def _cmd_prune(args) -> int:
-    """Bulk-archive curator-managed skills idle for >= N days.
-
-    Pinned skills are exempt. Already-archived skills are skipped. Default
-    ``--days 90`` matches a conservative read of the curator's own archive
-    threshold; adjust with ``--days``. Use ``--dry-run`` to preview.
-    """
-    from tools import skill_usage
-    days = getattr(args, "days", 90)
-    if days < 1:
-        print(f"curator: --days must be >= 1 (got {days})", file=sys.stderr)
-        return 2
-
-    dry_run = bool(getattr(args, "dry_run", False))
-    skip_confirm = bool(getattr(args, "yes", False))
-
-    candidates = []
-    for r in skill_usage.curated_report():
-        if r.get("pinned"):
-            continue
-        if r.get("state") == skill_usage.STATE_ARCHIVED:
-            continue
-        idle = _idle_days(r)
-        if idle is None or idle < days:
-            continue
-        candidates.append((r["name"], idle))
-
-    if not candidates:
-        print(f"curator: nothing to prune (no unpinned skills idle >= {days}d)")
-        return 0
-
-    candidates.sort(key=lambda c: -c[1])
-    print(f"curator: {len(candidates)} skill(s) idle >= {days}d:")
-    for name, idle in candidates:
-        print(f"  {name:40s} idle {idle}d")
-
-    if dry_run:
-        print("\n(dry run — no changes made)")
-        return 0
-
-    if not skip_confirm:
-        try:
-            reply = input(f"\nArchive {len(candidates)} skill(s)? [y/N] ").strip().lower()
-        except (EOFError, KeyboardInterrupt):
-            print("\ncurator: aborted")
-            return 1
-        if reply not in {"y", "yes"}:
-            print("curator: aborted")
-            return 1
-
-    archived = 0
-    failures = []
-    for name, _ in candidates:
-        ok, msg = skill_usage.archive_skill(name)
-        if ok:
-            archived += 1
-        else:
-            failures.append((name, msg))
-
-    print(f"\ncurator: archived {archived}/{len(candidates)}")
-    if failures:
-        print("failures:")
-        for name, msg in failures:
-            print(f"  {name}: {msg}")
-        return 1
-    return 0
+    """Refuse the legacy bulk archive bypass."""
+    print(
+        "curator: direct prune is disabled; use `hermes curator plan` to inspect "
+        "deterministic proposals (archive execution remains disabled)",
+        file=sys.stderr,
+    )
+    return 2
 
 
 def _cmd_backup(args) -> int:
@@ -741,6 +658,30 @@ def _cmd_usage(args) -> int:
     return 0
 
 
+def _cmd_inventory(args) -> int:
+    """Render the deterministic inventory without importing Curator."""
+    from tools.skill_inventory import render_inventory_text, scan_skill_inventory
+
+    try:
+        payload = scan_skill_inventory()
+        rendered = (
+            json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+            if args.format == "json"
+            else render_inventory_text(payload) + "\n"
+        )
+        output = getattr(args, "output", None)
+        if output:
+            with Path(output).open("x", encoding="utf-8") as handle:
+                handle.write(rendered)
+            print(f"curator: inventory written to {output}")
+        else:
+            print(rendered, end="")
+    except (OSError, TypeError, ValueError) as exc:
+        print(f"curator: inventory failed: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # argparse wiring (called from hermes_cli.main)
 # ---------------------------------------------------------------------------
@@ -756,6 +697,24 @@ def register_cli(parent: argparse.ArgumentParser) -> None:
 
     p_status = subs.add_parser("status", help="Show curator status and skill stats")
     p_status.set_defaults(func=_cmd_status)
+
+    p_inventory = subs.add_parser(
+        "inventory",
+        help="Inspect canonical skill identity, provenance, hygiene, and usage aliases (read-only)",
+    )
+    p_inventory.add_argument(
+        "--format", choices=("text", "json"), default="text",
+        help="Output format (default: text)",
+    )
+    p_inventory.add_argument(
+        "--json", dest="format", action="store_const", const="json",
+        help="Alias for --format json",
+    )
+    p_inventory.add_argument(
+        "--output",
+        help="Write the report to a new explicit file; refuses overwrite",
+    )
+    p_inventory.set_defaults(func=_cmd_inventory)
 
     p_usage = subs.add_parser(
         "usage",
@@ -776,25 +735,22 @@ def register_cli(parent: argparse.ArgumentParser) -> None:
     )
     p_usage.set_defaults(func=_cmd_usage)
 
-    p_run = subs.add_parser("run", help="Trigger a curator review now")
+    p_run = subs.add_parser("run", help="Generate and persist an approval plan now")
     p_run.add_argument(
         "--sync", "--synchronous", dest="synchronous", action="store_true",
-        help="Wait for the LLM review pass to finish (default for manual runs)",
+        help="Compatibility flag; plan generation is always synchronous",
     )
     p_run.add_argument(
         "--background", dest="background", action="store_true",
-        help="Start the LLM review pass in a background thread and return immediately",
+        help="Disabled; deterministic plan generation is synchronous",
     )
     p_run.add_argument(
         "--dry-run", dest="dry_run", action="store_true",
-        help="Report only — no state changes, no archives, no consolidation "
-             "(use this to preview what curator would do)",
+        help="Compatibility flag; every run is an approval-plan-only dry run",
     )
     p_run.add_argument(
         "--consolidate", dest="consolidate", action="store_true",
-        help="Force the LLM umbrella-building consolidation pass on for this "
-             "run, overriding the config default (off). Without this flag the "
-             "run is prune-only unless `curator.consolidate: true` is set.",
+        help="Disabled; the dormant reviewer has no mutation authority",
     )
     p_run.set_defaults(func=_cmd_run)
 
@@ -804,8 +760,12 @@ def register_cli(parent: argparse.ArgumentParser) -> None:
         help="Output format when not writing an approval file (default: text)",
     )
     p_plan.add_argument(
+        "--json", dest="format", action="store_const", const="json",
+        help="Alias for --format json",
+    )
+    p_plan.add_argument(
         "--write", action="store_true",
-        help="Write PLAN.json and PLAN.md under logs/curator/<timestamp>/",
+        help="Write PLAN.json and PLAN.md under logs/curator/<plan-id>/",
     )
     p_plan.add_argument(
         "--output-dir",
@@ -875,6 +835,10 @@ def register_cli(parent: argparse.ArgumentParser) -> None:
         help="Output format when not writing report files (default: markdown)",
     )
     p_audit.add_argument(
+        "--json", dest="format", action="store_const", const="json",
+        help="Alias for --format json",
+    )
+    p_audit.add_argument(
         "--write",
         action="store_true",
         help="Write audit.json and AUDIT.md under logs/curator-audits/",
@@ -889,14 +853,14 @@ def register_cli(parent: argparse.ArgumentParser) -> None:
 
     p_archive = subs.add_parser(
         "archive",
-        help="Manually archive a skill (move to .archive/, excluded from prompt)",
+        help="Disabled legacy command; archive proposals are report-only",
     )
     p_archive.add_argument("skill", help="Skill name")
     p_archive.set_defaults(func=_cmd_archive)
 
     p_prune = subs.add_parser(
         "prune",
-        help="Bulk-archive curator-managed skills idle for >= N days (default 90)",
+        help="Disabled legacy command; use plan/apply for supported actions",
     )
     p_prune.add_argument(
         "--days", type=int, default=90,
@@ -914,8 +878,7 @@ def register_cli(parent: argparse.ArgumentParser) -> None:
 
     p_backup = subs.add_parser(
         "backup",
-        help="Take a manual tar.gz snapshot of ~/.hermes/skills/ "
-             "(curator also does this automatically before every real run)",
+        help="Take a manual tar.gz snapshot of ~/.hermes/skills/",
     )
     p_backup.add_argument(
         "--reason", default=None,

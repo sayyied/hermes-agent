@@ -65,7 +65,7 @@ it. New commands land often; `/help` in-session is always authoritative.
 /cron [sub]              Manage scheduled tasks (CLI)
 /suggestions (/suggest)  Review suggested automations
 /blueprint (/bp) [name]  Set up an automation from a blueprint
-/curator [sub]           Skill maintenance (status, run, pin, archive, …)
+/curator [sub]           Fail-closed skill audit/plan and policy controls
 /kanban [sub]            Multi-profile collaboration board
 /moa <prompt>            One prompt through the Mixture-of-Agents preset
 /reload                  Reload .env into the running session (CLI)

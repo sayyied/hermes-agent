@@ -689,12 +689,23 @@ def _apply_profile_override() -> None:
 
 _apply_profile_override()
 
+# Curator inspection commands are strict read-only entrypoints. Avoid dotenv,
+# secret-source, terminal-config, and logging bootstrap because those paths may
+# repair files or scaffold a pristine HERMES_HOME before command dispatch.
+_READ_ONLY_CURATOR_COMMAND = sys.argv[1:3] in (
+    ["curator", "inventory"],
+    ["curator", "audit"],
+    ["curator", "plan"],
+    ["curator", "dry-run"],
+)
+
 # Load .env from ~/.hermes/.env first, then project root as dev fallback.
 # User-managed env files should override stale shell exports on restart.
 from hermes_cli.config import get_hermes_home
 from hermes_cli.env_loader import load_hermes_dotenv
 
-load_hermes_dotenv(project_env=PROJECT_ROOT / ".env")
+if not _READ_ONLY_CURATOR_COMMAND:
+    load_hermes_dotenv(project_env=PROJECT_ROOT / ".env")
 
 # Bridge security.redact_secrets from config.yaml → HERMES_REDACT_SECRETS env
 # var BEFORE hermes_logging imports agent.redact (which snapshots the flag at
@@ -740,23 +751,23 @@ try:
 except Exception:
     pass  # best-effort — redaction stays at default (enabled) on config errors
 
-# Initialize centralized file logging early — all `hermes` subcommands
-# (chat, setup, gateway, config, etc.) write to agent.log + errors.log.
-# Dashboard entrypoints bootstrap with GUI mode so gui.log is always present
-# during GUI testing, including pre-dispatch startup failures.
-try:
-    from hermes_logging import setup_logging as _setup_logging
+# Initialize centralized file logging early — all stateful `hermes` subcommands
+# write to agent.log + errors.log. Curator inspection commands are strict
+# read-only, so they must not create logging artifacts before command dispatch.
+if not _READ_ONLY_CURATOR_COMMAND:
+    try:
+        from hermes_logging import setup_logging as _setup_logging
 
-    _setup_logging(
-        mode=(
-            "gui"
-            if next((arg for arg in sys.argv[1:] if not arg.startswith("-")), "")
-            in {"dashboard", "serve", "gui", "desktop"}
-            else "cli"
+        _setup_logging(
+            mode=(
+                "gui"
+                if next((arg for arg in sys.argv[1:] if not arg.startswith("-")), "")
+                in {"dashboard", "serve", "gui", "desktop"}
+                else "cli"
+            )
         )
-    )
-except Exception:
-    pass  # best-effort — don't crash the CLI if logging setup fails
+    except Exception:
+        pass  # best-effort — don't crash the CLI if logging setup fails
 
 # Apply IPv4 preference early, before any HTTP clients are created.
 # We already determined whether to force IPv4 from the raw yaml read above —

@@ -167,35 +167,19 @@ def test_rollback_rejects_unsafe_tarball(backup_env, monkeypatch):
 # Integration with run_curator_review
 # ---------------------------------------------------------------------------
 
-def test_real_run_takes_pre_snapshot(backup_env, monkeypatch):
-    """A real (non-dry) curator pass must snapshot the tree before calling
-    apply_automatic_transitions. This is the safety net #18373 asked for."""
-    cb = backup_env["cb"]
-    skills = backup_env["skills"]
-    _write_skill(skills, "alpha")
+def test_plan_only_run_does_not_take_pre_snapshot(backup_env, monkeypatch):
+    """Plan generation is pure apart from its explicit report/state outputs.
 
-    # Reload curator module against the freshly-env'd hermes_constants
+    Mandatory backup creation belongs at the explicit apply boundary, not at
+    scheduled or manual plan generation.
+    """
+    cb = backup_env["cb"]
+    _write_skill(backup_env["skills"], "alpha")
     from agent import curator
     importlib.reload(curator)
-
-    # Stub out LLM review and auto transitions — we only care about the
-    # snapshot side-effect.
-    monkeypatch.setattr(
-        curator, "_run_llm_review",
-        lambda p: {"final": "", "summary": "s", "model": "", "provider": "",
-                   "tool_calls": [], "error": None},
-    )
-    monkeypatch.setattr(
-        curator, "apply_automatic_transitions",
-        lambda now=None: {"checked": 1, "marked_stale": 0, "archived": 0, "reactivated": 0},
-    )
-
+    monkeypatch.setattr(curator, "_run_llm_review", lambda *a, **k: pytest.fail("LLM called"))
     curator.run_curator_review(synchronous=True)
-    # Pre-run snapshot should exist
-    rows = cb.list_backups()
-    assert any(r.get("reason") == "pre-curator-run" for r in rows), (
-        f"expected a pre-curator-run snapshot, got {[r.get('reason') for r in rows]}"
-    )
+    assert cb.list_backups() == []
 
 
 

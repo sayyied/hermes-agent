@@ -24,13 +24,13 @@ def test_run_defaults_to_synchronous(monkeypatch, capsys):
     monkeypatch.setattr(
         curator_state,
         "run_curator_review",
-        lambda **kwargs: calls.append(kwargs) or {"auto_transitions": {}},
+        lambda **kwargs: calls.append(kwargs) or {"plan_path": "/tmp/PLAN.json"},
     )
 
     assert curator_cli._cmd_run(_args()) == 0
 
     assert calls[0]["synchronous"] is True
-    assert calls[0]["dry_run"] is False
+    assert calls[0]["dry_run"] is True
     assert "background" not in capsys.readouterr().out
 
 
@@ -42,11 +42,11 @@ def test_dry_run_default_reports_synchronous_wording(monkeypatch, capsys):
     monkeypatch.setattr(
         curator_state,
         "run_curator_review",
-        lambda **kwargs: {"auto_transitions": {}},
+        lambda **kwargs: {"plan_path": "/tmp/PLAN.json"},
     )
 
     assert curator_cli._cmd_run(_args(dry_run=True)) == 0
 
     out = capsys.readouterr().out
-    assert "When the report lands" not in out
-    assert "Read the report with `hermes curator status`" in out
+    assert "no mutations" in out
+    assert "PLAN.json" in out

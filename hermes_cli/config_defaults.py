@@ -1828,16 +1828,14 @@ DEFAULT_CONFIG = {
         "write_approval": False,
     },
 
-    # Curator — background skill maintenance.
+    # Curator — fail-closed skill inventory and approval maintenance.
     #
-    # Periodically reviews AGENT-CREATED skills (never bundled or
-    # hub-installed) and keeps the collection tidy: marks long-unused skills
-    # as stale, archives genuinely obsolete ones (archive only, never
-    # deletes), and spawns a forked aux-model agent to consolidate overlaps
-    # and patch drift. Runs inactivity-triggered from session start — no
-    # cron daemon.
+    # Periodically generates deterministic, read-only approval plans from the
+    # canonical inventory. It never archives, prunes, consolidates, or applies
+    # lifecycle changes from the scheduler or an LLM review.
     #
-    # See `hermes curator status` for the last run summary.
+    # See `hermes curator audit`, `hermes curator plan`, and
+    # `hermes curator status`.
     "curator": {
         # Travis custom safety contract: fail closed. Curator only runs after an
         # explicit per-home opt-in and remains approval-plan/read-only by default.
@@ -1848,33 +1846,16 @@ DEFAULT_CONFIG = {
         "min_idle_hours": 2,
         # Mark a skill as "stale" after this many days without use.
         "stale_after_days": 30,
-        # Archive a skill (move to skills/.archive/) after this many days
-        # without use. Archived skills are recoverable — no auto-deletion.
-        "archive_after_days": 90,
-        # Run the LLM consolidation (umbrella-building) pass. OFF by default.
-        # When off, a curator run does ONLY the deterministic inactivity prune
-        # (mark stale / archive long-unused skills) and skips the forked
-        # aux-model review entirely — no umbrella-building, no aux-model cost.
-        # Set to true to opt back into merging overlapping skills into
-        # class-level umbrellas. `hermes curator run --consolidate` overrides
-        # this for a single invocation.
+        # Archive proposals remain visible for review, but archive execution is
+        # disabled in this capability version. A distant default keeps legacy
+        # configs conservative while max_archives_per_run=0 is the hard gate.
+        "archive_after_days": 9999,
+        # Historical consolidation config is retained for compatibility only.
+        # Curator does not spawn an LLM mutation pass.
         "consolidate": False,
-        # Also prune (archive) bundled built-in skills after the inactivity
-        # period, not just agent-created ones. ON by default. Built-ins are
-        # normally restored on every `hermes update`, so pruning them only
-        # sticks because a suppression list tells the re-seeder to leave them
-        # archived. Hub-installed skills are NEVER pruned here — they have an
-        # external upstream owner. Built-ins accrue usage telemetry and their
-        # inactivity clock starts the first time the curator sees them, so a
-        # long-unused built-in is archived only after archive_after_days of
-        # genuine non-use (never a mass-prune on the first run). Set to false
-        # to keep all bundled built-ins permanently.
-        # Keep bundled skills out of automatic archival on Travis's custom layer.
+        # Built-ins remain protected from Curator mutation.
         "prune_builtins": False,
-        # Pre-run backup: before every real curator pass (dry-run is
-        # skipped), snapshot ~/.hermes/skills/ into
-        # ~/.hermes/skills/.curator_backups/<utc-iso>/skills.tar.gz so the
-        # user can roll back with `hermes curator rollback`.
+        # A verified pre-apply snapshot is mandatory for every explicit apply.
         "backup": {
             "enabled": True,
             "keep": 5,  # retain last N regular snapshots
