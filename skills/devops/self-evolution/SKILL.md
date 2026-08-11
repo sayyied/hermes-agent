@@ -1,257 +1,147 @@
 ---
 name: self-evolution
-description: "Autonomous self-improvement: analyze learning data, identify evolution opportunities, execute improvements, validate results. The Seven's evolution loop."
+description: "Use when operating or improving Hermes Self-Evolution. Proposal-only official GEPA workflow."
 category: devops
-version: 1.0
+version: 2.0
 ---
 
-# Self Evolution
+# Self-Evolution
 
-The Seven's self-improvement engine. Analyzes accumulated learning data, identifies concrete evolution opportunities, executes improvements safely, and validates nothing broke.
+Operate Hermes self-improvement as a bounded reflection-to-artifact loop. The retired custom GEPA bridge, queue, nightly trainer, and automatic root/profile deployment must never be restored.
 
-This is the skill that makes the council get better over time.
+## Required companion
 
-## When To Run
+Load `karpathy-guidelines` before modifying skills, prompts, evaluators, optimizer code, runtime code, or constraints. Prefer surgical artifact-native changes and prove the exported artifact rather than hidden optimizer state.
 
-- On-demand when you want to evolve
-- After accumulating 10+ new reflections
-- After a council sync reveals cross-profile patterns
-- Periodically as part of maintenance
+## Current operating contract
 
-## Evolution Loop
+- Official base repository: `/home/tcf/hermes-agent-self-evolution`
+- Operational branch: `operational-weekly-proposals`
+- Isolated runtime: `/home/tcf/hermes-agent-self-evolution/.venv`
+- Weekly runner: `~/.hermes/scripts/gepa-official-weekly.py`
+- Proposal state: `~/.hermes/state/gepa-official-self-evolution`
+- Cron: `Official GEPA Self-Evolution — Weekly Proposals`
+- Schedule: Sundays at 05:00 PT
+- Delivery: Telegram topic `:4616`
+- Provider route: existing OpenRouter credential with `openrouter/google/gemini-2.5-flash-lite`
+- Deployment, commit, push, PR creation, and root/profile fan-out: disabled
 
-```
-1. ASSESS    → Read learning data, find opportunities
-2. PLAN      → Categorize improvements, prioritize
-3. EXECUTE   → Make changes safely
-4. VALIDATE  → Integration guardrails check
-5. REPORT    → Summarize what evolved
-```
+The curated rotation contains only skills with one exact active `SKILL.md`, valid train/val/holdout golden splits, and a baseline below the hard size limit:
 
-## Step 1: ASSESS — Gather Evolution Data
+- `repo-closeout-verification`
+- `product-surface-completeness-gate`
+- `agentic-platform-planning`
+- `behavioral-guardrails`
+- `self-evolution`
 
-Run this assessment script to collect all learning signals:
+Do not add a skill merely because a dataset exists. Validate the active artifact size and dataset first. `kanban-orchestrator` is excluded while its baseline exceeds the 15,000-character constraint.
 
-```bash
-cd ~/.hermes/hermes-agent && source venv/bin/activate && python3 ~/.hermes/scripts/evolution-assess.py
-```
+## Safe evolution loop
 
-Or run inline:
+1. ASSESS
+   - Identify a reusable artifact weakness from attributable evidence.
+   - Prefer a curated golden dataset over noisy conversational history.
+2. PRECHECK
+   - Confirm one active target skill.
+   - Parse every JSONL line in train/val/holdout.
+   - Confirm the baseline passes structural and size constraints.
+3. EVOLVE
+   - Run real DSPy GEPA in the isolated repository.
+   - Use a five-argument GEPA feedback metric.
+   - Supply `reflection_lm` and exactly one budget control.
+   - Fail closed; never substitute MIPRO or another optimizer silently.
+4. VALIDATE
+   - Reassemble full YAML-frontmatter plus Markdown before structural checks.
+   - Hash the active skill before and after; it must remain byte-identical.
+   - Store candidates only under the proposal-state directory.
+   - Reject bloated, malformed, unchanged, or non-improving candidates.
+5. REPORT
+   - Include target, engine, model route, budget, scores when reached, constraints, candidate and metrics paths, active-artifact integrity, and disposition.
+   - `HUMAN REVIEW REQUIRED` is a proposal, not deployment authorization.
 
-```python
-cd ~/.hermes/hermes-agent
-source venv/bin/activate
-python3 -c "
-import json, os
-from pathlib import Path
+## Commands
 
-# 1. Recent reflections (last 50)
-reflections_dir = Path.home() / '.hermes' / 'learning' / 'reflections'
-recent = sorted(reflections_dir.glob('*.json'), key=os.path.getmtime)[-50:]
-reflections = []
-for f in recent:
-    try:
-        reflections.append(json.loads(f.read_text()))
-    except: pass
-
-# 2. Pattern analysis
-skill_candidates = [r for r in reflections if r.get('skill_candidate')]
-errors = [r for r in reflections if r.get('what_went_wrong')]
-high_priority = [r for r in reflections if r.get('memory_priority') == 'high']
-
-print(f'Reflections analyzed: {len(reflections)}')
-print(f'Skill candidates: {len(skill_candidates)}')
-print(f'Tasks with errors: {len(errors)}')
-print(f'High priority learnings: {len(high_priority)}')
-
-# 3. Error frequency analysis
-from collections import Counter
-error_themes = Counter()
-for r in errors:
-    for err in r.get('what_went_wrong', []):
-        # Extract keyword from error
-        words = err.lower().split()
-        for w in words:
-            if len(w) > 4 and w not in {'error', 'failed', 'could', 'would', 'should'}:
-                error_themes[w] += 1
-print(f'Top error themes: {error_themes.most_common(10)}')
-"
-```
-
-## Step 2: PLAN — Categorize Improvements
-
-Based on assessment, improvements fall into 5 categories:
-
-### A. Skill Candidates
-Tasks that were successful and repeatable → create a skill.
-- Look for `skill_candidate: true` in reflections
-- Check if a similar skill already exists (`/skills`)
-- Draft SKILL.md from the reflection's `what_worked` and `task_summary`
-
-### B. Guardrail Candidates
-Recurring errors → add a behavioral guardrail.
-- Group `what_went_wrong` entries by theme
-- If 3+ profiles hit the same issue → council guardrail (already handled by sync)
-- If single profile hits same issue 3+ times → local guardrail
-- Add to `BUILT_IN_RULES` in `behavioral_guardrails.py`
-
-### C. Tool Optimization
-Tools with low success rates → investigate and fix.
-- Check tool metrics: `python3 ~/.hermes/scripts/evolution-tool-health.py`
-- Common issues: wrong parameters, missing setup, rate limiting
-- Fix by updating tool configuration or adding retry logic
-
-### D. Code Fixes
-Patterns that point to code bugs → patch run_agent.py or tool files.
-- Only fix if pattern is clear and fix is safe
-- Always diff before and after
-- Run integration guardrails after
-
-### E. Memory Optimization
-Frequently accessed memories → ensure they're in persistent storage.
-- Check which memories get referenced most
-- Ensure they're in the `user` or `memory` target appropriately
-- Prune stale entries that inflate context
-
-## Step 3: EXECUTE — Make Changes Safely
-
-### Rules for Safe Evolution
-
-1. **Never delete, only add or modify** — append to `BUILT_IN_RULES`, don't remove existing rules
-2. **Diff before committing** — show the user what changed
-3. **One change at a time** — don't batch multiple risky changes
-4. **Validate after each change** — run integration guardrails between steps
-5. **Respect the veto** — if `adila` would veto it, don't do it
-
-### Creating a Skill from a Reflection
-
-```
-1. Load the reflection JSON
-2. Extract: task_summary, what_worked, tool_calls used
-3. Check existing skills for overlap
-4. Write SKILL.md with:
-   - Trigger conditions (when this skill applies)
-   - Numbered steps with exact commands
-   - Pitfalls section (from what_went_wrong)
-   - Verification steps
-5. Save to ~/.hermes/skills/<category>/<name>/SKILL.md
-6. Test with skill_view
-```
-
-### Adding a Guardrail
-
-```
-1. Identify the pattern (regex or keyword match)
-2. Write the rule dict:
-   {
-       "id": "descriptive-id",
-       "name": "Human Readable Name",
-       "pattern": r"\\b(regex_pattern)\\b",
-       "severity": "critical|high|medium",
-       "suggestion": "What to do instead",
-       "auto_correct": True/False
-   }
-3. Add to BUILT_IN_RULES in behavioral_guardrails.py
-4. Run integration guardrails to verify
-5. Restart gateway to pick up changes
-```
-
-### Patching Code
-
-```
-1. Identify the exact file and lines
-2. Write the minimal diff (use patch tool, not write_file)
-3. Run: cd ~/.hermes/hermes-agent && python3 -m py_compile run_agent.py
-4. Run integration guardrails
-5. Document the change in memory
-```
-
-## Step 4: VALIDATE — Integration Check
-
-After ANY evolution change, run:
+Dry-run the next-path mechanics without model calls:
 
 ```bash
-cd ~/.hermes/hermes-agent && source venv/bin/activate && python3 -m agent.integration_guardrails
+python3 ~/.hermes/scripts/gepa-official-weekly.py \
+  --skill product-surface-completeness-gate \
+  --dry-run
 ```
 
-All checks must pass. If any fail, revert the change.
-
-## Step 5: REPORT — Evolution Summary
-
-After completing evolution, generate a report:
-
-```
-🧬 Self-Evolution Report
-─────────────────────────
-Reflections analyzed: N
-Evolution opportunities found: N
-
-Changes made:
-  ✅ [Created] skill: <name>
-  ✅ [Added] guardrail: <id>
-  ✅ [Fixed] <file>:<line>
-  ⏭️ [Skipped] <reason>
-
-Integration guardrails: 10/10 passed
-Status: System evolved, validated, solid
-```
-
-## Quick Evolution Run
-
-For a fast evolution cycle:
+Run one bounded real proposal cycle:
 
 ```bash
-cd ~/.hermes/hermes-agent && source venv/bin/activate
-
-# 1. Assess
-python3 ~/.hermes/scripts/evolution-assess.py
-
-# 2. Check tool health
-python3 -c "
-from agent.tool_metrics_tracker import get_tool_tracker
-tracker = get_tool_tracker()
-report = tracker.get_health_report()
-print(f'Success rate: {report[\"overall_success_rate\"]:.1%}')
-for tool in report.get('problematic_tools', [])[:5]:
-    print(f'  ⚠️ {tool[\"name\"]}: {tool[\"success_rate\"]:.1%} success')
-"
-
-# 3. Validate
-python3 -m agent.integration_guardrails
+python3 ~/.hermes/scripts/gepa-official-weekly.py \
+  --skill repo-closeout-verification \
+  --iterations 2
 ```
 
-## Evolution Safety Checklist
-
-Before any change:
-- [ ] Integration guardrails pass
-- [ ] Change is additive, not destructive
-- [ ] No hardcoded secrets or credentials
-- [ ] No modifications to auth.json or .env
-- [ ] Diff shown to user before applying
-- [ ] One change at a time
-- [ ] Gateway restart planned if needed
-
-## Council Evolution (Cross-Profile)
-
-When running as Sayeeda (orchestrator), you can also:
-1. Query all profile reflections from Honcho
-2. Find cross-profile patterns that aren't yet guardrails
-3. Create council-level guardrails and distribute
-4. The council sync cron (2 AM) handles this automatically, but you can trigger it manually:
+Run repository tests without inheriting the active Hermes checkout through `PYTHONPATH`:
 
 ```bash
-cd ~/.hermes/hermes-agent && source venv/bin/activate
-python3 -c "
-from agent.council_learning_orchestrator import get_council_orchestrator
-import asyncio
-orch = get_council_orchestrator()
-results = asyncio.run(orch.sync_council_learning())
-print(f'Patterns validated: {results[\"patterns_validated\"]}')
-print(f'Guardrails created: {results[\"guardrails_created\"]}')
-print(f'Profiles synced: {results[\"profiles_synced\"]}')
-"
+env -u PYTHONPATH \
+  /home/tcf/hermes-agent-self-evolution/.venv/bin/python -m pytest -q
+
+env -u PYTHONPATH \
+  /home/tcf/hermes-agent-self-evolution/.venv/bin/python -m pip check
 ```
 
-## Version History
+## GEPA compatibility requirements
 
-- v1.0 (2026-04-10): Initial self-evolution skill with assess/plan/execute/validate/report loop
+The operational patch fixes upstream assumptions that made a dry-run misleading:
+
+- The skill body must be the predictor instruction GEPA can mutate. Passing it as an ordinary frozen input does not evolve the deployable artifact.
+- Current DSPy GEPA does not accept the old `max_steps=` API.
+- The metric contract is `(gold, pred, trace, pred_name, pred_trace)` and should return score plus actionable feedback for predictor-level reflection.
+- `reflection_lm` is explicit.
+- Use one budget control only; the weekly runner uses bounded full evaluations.
+- Never fall back silently to MIPRO. A GEPA failure is a failed run.
+- Validate the full reassembled skill, not a body-only string that will always fail frontmatter checks.
+- Persist rejected candidates and metrics with `deployable=false`; a safe rejection is a valid operational result.
+
+## Candidate quality
+
+A numerically active optimizer can still produce a bad artifact. GEPA commonly expands compact skills into long meta-instructions. Hard constraints are intentional.
+
+Reject candidates that:
+
+- exceed the configured size or growth limit;
+- add assistant-role or task-overview boilerplate;
+- duplicate reference material;
+- change purpose, safety boundaries, or activation trigger;
+- omit valid frontmatter;
+- fail to beat baseline after exported-artifact evaluation;
+- mutate the active skill during proposal generation.
+
+Do not loosen mature-skill growth constraints merely to force a green result. Improve objective alignment, feedback, dataset quality, or section-aware artifact synthesis instead.
+
+## Verification gate
+
+Before calling the path operational:
+
+- full standalone tests pass;
+- isolated `pip check` passes with `PYTHONPATH` removed;
+- OpenRouter smoke succeeds without exposing the credential;
+- dry-run resolves the target and dataset and leaves the active skill unchanged;
+- a real GEPA run generates either a reviewable candidate or an attributable fail-closed rejection;
+- cron registry contains exactly the intended topic `:4616` job and no retired custom trainer or temporary regression-only substitute;
+- active Hermes custom bridge/queue/deployment residue remains absent.
+
+## Recursive engineering
+
+After a complex task, convert reusable evidence into one future-loadable artifact: a skill patch, verifier/test, or bounded operating contract. Do not create artifacts merely to narrate progress. If a loaded skill is stale, patch it during the same task.
+
+## Pitfalls
+
+- A clean upstream checkout plus dry-run proves restoration, not functional training.
+- Interactive Codex authentication is not automatically available inside DSPy subprocesses.
+- Inherited `PYTHONPATH` can make isolated `pip check` falsely report active-Hermes dependency failures.
+- A generated candidate is not evidence of improvement; constraints and exported-artifact validation decide disposition.
+- Scheduled proposal generation is allowed. Scheduled deployment is not.
+- Do not resurrect the retired queue, bridge, sync, direct-deploy, profile fan-out, or historical backup scans.
+
+## Version history
+
+- v2.0 (2026-08-11): Replaced retired custom-pipeline guidance with the verified official weekly GEPA proposal contract.
+- v1.0 (2026-04-10): Initial assess/plan/execute/validate/report loop.
