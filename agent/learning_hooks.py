@@ -223,15 +223,6 @@ async def on_conversation_complete(
                     },
                 )
 
-            # Queue for GEPA optimization via bridge (only if thermal mass sufficient)
-            try:
-                from agent.gepa_bridge import queue_skill_for_evolution
-                evo_id = queue_skill_for_evolution(reflection.to_dict())
-                if evo_id:
-                    logger.info(f"Queued for GEPA evolution: {evo_id}")
-            except Exception as e:
-                logger.debug(f"GEPA queue failed (non-critical): {e}")
-        
         if reflection and reflection.what_went_wrong:
             # Notify about lessons learned
             _notify_learning_event(

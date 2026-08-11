@@ -23,10 +23,10 @@ Usage:
     # Check what's hot (above threshold)
     hot = vault.get_hot_signals()
 
-    # Get thermal snapshot for GEPA
+    # Get a structured thermal snapshot for learning consumers
     snapshot = vault.thermal_snapshot()
 
-    # Nightly consolidation (called by cron)
+    # Consolidate retained learning signals
     vault.consolidate()
 """
 
@@ -247,7 +247,7 @@ class ThermalVault:
         return triggered
 
     def thermal_snapshot(self) -> Dict[str, Any]:
-        """Generate a thermal snapshot for GEPA and other consumers.
+        """Generate a thermal snapshot for learning consumers.
 
         Returns a structured view of the vault's current state.
         """
@@ -317,9 +317,9 @@ class ThermalVault:
         }
 
     def consolidate(self) -> Dict[str, Any]:
-        """Nightly consolidation: decay, cluster, prune.
+        """Consolidate stored signals: decay, cluster, prune.
 
-        Called by cron job. Performs:
+        Performs:
         1. Prune cold signals (weight < min_weight)
         2. Re-cluster remaining signals
         3. Report thermal snapshot

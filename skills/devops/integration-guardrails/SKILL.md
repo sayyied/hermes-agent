@@ -11,7 +11,7 @@ Hardcoded Python checks that validate system integration wiring. Prevents silent
 
 **Critical lesson learned:** Files existing ≠ files wired in. The `on_conversation_complete` hook existed in `learning_hooks.py` but was never called from `run_agent.py`. Modules can exist without being integrated. Always verify the CALL SITE, not just the definition.
 
-## What It Checks (13 total)
+## What It Checks (11 total)
 
 ### Critical (system learning is broken if these fail)
 - `on_conversation_complete` is wired into `run_agent.py` — checks both import AND actual call
@@ -24,9 +24,7 @@ Hardcoded Python checks that validate system integration wiring. Prevents silent
 - `council_learning_orchestrator.py` is intact
 - `learning.auto_evolve: true` in config.yaml
 - Council Learning Sync cron job is enabled and scheduled
-- DSPy + GEPA packages installed
-- `agent/gepa_bridge.py` has required functions (queue, batch, sync)
-- GEPA evolution cron job is enabled and scheduled
+
 
 ### Medium (supporting systems)
 - `tool_metrics_tracker.py` exists
@@ -75,21 +73,6 @@ if final_response and not interrupted:
 
 Uses daemon thread (same pattern as `_spawn_background_review`) so it never blocks response delivery.
 
-## GEPA Integration
-
-GEPA (from NousResearch hermes-agent-self-evolution) provides evolutionary optimization. The bridge module `agent/gepa_bridge.py` connects ALS → GEPA:
-
-- `queue_skill_for_evolution(reflection)` — queues skill candidates for optimization
-- `run_evolution_batch()` — runs GEPA on queued candidates
-- `sync_new_skills_to_gepa()` — copies skills from ~/.hermes/skills/ to hermes-agent/skills/
-
-**Skills directory note:** GEPA looks in `hermes-agent/skills/`, but user skills live in `~/.hermes/skills/`. The `sync_new_skills_to_gepa()` bridge handles this. New skills created by `skill_manage` must be synced before GEPA can find them.
-
-**Model config:** GEPA defaults to OpenAI models. For OpenRouter/Nous, pass models explicitly:
-```python
-run_evolution_batch(optimizer_model="openrouter/google/gemini-2.5-flash-lite", eval_model="openrouter/google/gemini-2.5-flash-lite")
-```
-
 ## Usage
 
 ### CLI
@@ -115,9 +98,9 @@ print(report.summary())
 
 Add a `check_*()` function that returns `CheckResult`, then add it to `run_all_checks()`. Use severity:
 - `critical`: Hook wiring, core exports — system breaks without these
-- `high**: Config, cron jobs, orchestrator, GEPA — degraded functionality
+- `high`: Config, cron jobs, orchestrator — degraded functionality
 - `medium`: Supporting tools, trackers — nice to have
 
 ## Related
 - `als-pipeline-guide` — full ALS architecture
-- `self-evolution` — GEPA + ALS self-improvement skill
+- `self-evolution` — standalone upstream evolutionary optimization

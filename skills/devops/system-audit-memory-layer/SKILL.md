@@ -109,8 +109,7 @@ Metrics Snapshot (overflow last run, failures, reflection count)
 | **Zombie Cognee processes** | gunicorn running on port 8000, service active | Kill processes, `systemctl disable --user hermes-cognee`, delete `~/.cognee_*` |
 | **Backup scripts in use** | Monitor crashes with NameError from dead Cognee code | Restore clean version from `cron/*.backup.*` to `scripts/` OR switch to `honcho-monitor-*` |
 | **Overflow Ok UnboundLocalError** | `UnboundLocalError: overflow_ok` in `memory_tool.py` line 306 | Initialize `overflow_ok = True` before conditional block; ensures variable always defined |
-| **GEPA skills never deployed** | `run_evolution_batch()` succeeds but skills remain in `output/` dir | Add `deploy_evolved_skill()` call after successful evolve; copy to `~/.hermes/skills/<skill>/` and all profile skills dirs |
-| **GEPA evolution never scheduled** | Weekly cron was a placeholder (no crontab entry) | Add `0 5 * * 0` cron: `python -m agent.gepa_bridge run_evolution_batch --max-candidates 3` |
+
 | **Main gateway memory location confusion** | Main gateway uses `~/.hermes/memories/MEMORY.md`, not `profiles/sayeeda/` | Verify via `get_memory_dir()` -> `get_hermes_home() / "memories"`; main gateway HERMES_HOME defaults to `~/.hermes` without profile flag |
 | **Wrong Honcho port** | "Honcho API not responding on port 8000" | Change all checks to `localhost:8001` (Docker maps 8001→8000) |
 | **Wrong DB connection** | `psql: connection to /var/run/postgresql/.s.PGSQL.5432 failed` | Use `docker exec honcho-database-1 psql -U honcho -d honcho` instead of localhost |
@@ -143,15 +142,11 @@ Metrics Snapshot (overflow last run, failures, reflection count)
 - Consolidate memory_tool.py across all active profiles
 - Schedule `memory-stack-monitor.py` or merge into hourly
 - Document any schema changes required for Honcho datasets
-- Verify GEPA deployment logic is present and cron scheduled
 - Confirm main gateway memory location: `~/.hermes/memories/MEMORY.md` (not `profiles/sayeeda/`)
-- Run manual reflection + GEPA batch to validate end-to-end
+- Run a manual reflection to validate the retained learning path end to end
 
 **2026-04-22 — Overflow bug fix:** `UnboundLocalError: overflow_ok` in `memory_tool.py:306`. Add `overflow_ok = True` before conditional block (line 250 area). Verified: forced overflow now succeeds and writes to Honcho.
 
-**2026-04-22 — GEPA deployment gap:** `run_evolution_batch()` did not copy evolved skills back into system. Added `deploy_evolved_skill()` function and invoked after successful evolution. Deploys to central `~/.hermes/skills/<skill>/` and all 7 profile skill directories.
-
-**2026-04-22 — GEPA cron scheduling:** Weekly evolution cron was a placeholder. Added crontab entry `0 5 * * 0` to run `python -m agent.gepa_bridge run_evolution_batch --max-candidates 3 >> /home/tcf/.hermes/cron/output/gepa-evolution.log 2>&1`.
 
 **2026-04-22 — Memory file locations clarified:** Main gateway (Sayeeda) uses `~/.hermes/memories/MEMORY.md`. Council profiles use `~/.hermes/profiles/<name>/memories/MEMORY.md`. Both resolve via `get_memory_dir()` → `get_hermes_home() / "memories"`.
 

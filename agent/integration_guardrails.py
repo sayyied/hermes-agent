@@ -480,102 +480,6 @@ def check_tool_metrics_tracker() -> CheckResult:
     )
 
 
-def check_gepa_bridge() -> CheckResult:
-    """Verify gepa_bridge.py exists and has required functions."""
-    bridge_file = AGENT_DIR / "agent" / "gepa_bridge.py"
-    
-    if not bridge_file.exists():
-        return CheckResult(
-            name="gepa-bridge",
-            passed=False,
-            severity="high",
-            message="agent/gepa_bridge.py does not exist",
-            fix_hint="Create agent/gepa_bridge.py with ALS→GEPA bridge functions"
-        )
-    
-    content = bridge_file.read_text()
-    required = ["queue_skill_for_evolution", "run_evolution_batch", "sync_new_skills_to_gepa"]
-    missing = [r for r in required if r not in content]
-    
-    if missing:
-        return CheckResult(
-            name="gepa-bridge",
-            passed=False,
-            severity="high",
-            message=f"GEPA bridge missing functions: {', '.join(missing)}",
-            fix_hint="Add missing functions to agent/gepa_bridge.py"
-        )
-    
-    return CheckResult(
-        name="gepa-bridge",
-        passed=True,
-        severity="high",
-        message="GEPA bridge module intact with queue, batch, and sync functions"
-    )
-
-
-def check_gepa_installed() -> CheckResult:
-    """Verify DSPy + GEPA packages are installed."""
-    try:
-        import dspy
-        import gepa
-        return CheckResult(
-            name="gepa-installed",
-            passed=True,
-            severity="high",
-            message=f"DSPy {dspy.__version__} + GEPA installed"
-        )
-    except ImportError as e:
-        return CheckResult(
-            name="gepa-installed",
-            passed=False,
-            severity="high",
-            message=f"GEPA not installed: {e}",
-            fix_hint="pip install -e ~/.hermes/hermes-agent-self-evolution[dev]"
-        )
-
-
-def check_gepa_evolution_cron() -> CheckResult:
-    """Verify GEPA evolution cron job exists."""
-    import json
-    
-    jobs_files = [
-        HERMES_ROOT / "cron" / "jobs.json",
-        AGENT_DIR / "cron" / "jobs.json",
-    ]
-    
-    for jobs_file in jobs_files:
-        if not jobs_file.exists():
-            continue
-        try:
-            data = json.loads(jobs_file.read_text())
-            jobs = data if isinstance(data, list) else data.get("jobs", [])
-            for job in jobs:
-                name = job.get("name", "").lower()
-                if "gepa" in name and "evolution" in name:
-                    schedule = job.get("schedule", {})
-                    if isinstance(schedule, dict):
-                        sched_display = schedule.get("display", "unknown")
-                    else:
-                        sched_display = str(schedule)
-                    return CheckResult(
-                        name="gepa-evolution-cron",
-                        passed=True,
-                        severity="high",
-                        message=f"GEPA evolution cron active (schedule: {sched_display})"
-                    )
-        except Exception:
-            continue
-    
-    return CheckResult(
-        name="gepa-evolution-cron",
-        passed=False,
-        severity="high",
-        message="GEPA evolution cron job not found",
-        fix_hint="Create cron job: 0 4 * * * — runs gepa_bridge.run_evolution_batch()"
-    )
-
-
 def check_pattern_detector() -> CheckResult:
     """Verify pattern_detector.py exists in tools/."""
     detector_file = AGENT_DIR / "tools" / "pattern_detector.py"
@@ -614,11 +518,6 @@ def run_all_checks() -> AuditReport:
     report.checks.append(check_auto_evolve_config())
     report.checks.append(check_council_sync_cron())
     
-    # High checks — GEPA evolution pipeline
-    report.checks.append(check_gepa_installed())
-    report.checks.append(check_gepa_bridge())
-    report.checks.append(check_gepa_evolution_cron())
-
     # Medium checks — supporting systems
     report.checks.append(check_tool_metrics_tracker())
     report.checks.append(check_pattern_detector())

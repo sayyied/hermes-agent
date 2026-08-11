@@ -104,7 +104,6 @@ search_files(topic) to check existing pages
 
 After implementation:
 - Save skill with `skill_manage(action='create')`
-- Sync to GEPA: `sync_new_skills_to_gepa()`
 - Update memory with integration details
 - Run tests to verify nothing broke
 
@@ -121,7 +120,7 @@ Main agent (you)
 │
 ├── Test both implementations
 ├── Wiki ingest (6 pages: concept, entity, comparison, query)
-├── Save skills + sync GEPA
+├── Save skills
 └── Report to user
 ```
 
@@ -135,7 +134,7 @@ Time savings: Sequential ~90 min → Parallel ~50 min.
 | Research | arxiv only | Social media + arxiv + papers |
 | Implementation | None | Direct code integration |
 | Parallelism | Sequential steps | Research + build simultaneously |
-| Integration | Wiki only | Codebase + wiki + skills + GEPA |
+| Integration | Wiki only | Codebase + wiki + skills |
 
 ## Pitfalls
 

@@ -1,13 +1,13 @@
 ---
 name: als-pipeline-guide
-description: Complete ALS pipeline implementation guide - pattern detection, skill creation, Honcho integration, GEPA evolution
+description: Complete ALS pipeline implementation guide - pattern detection, skill creation, Honcho integration, and council learning
 category: devops
 version: 1.1
 ---
 
 # ALS Pipeline Implementation Guide
 
-## Status: ✅ OPERATIONAL (with GEPA evolution)
+## Status: ✅ OPERATIONAL
 
 The Autonomous Learning System (ALS) is fully operational with:
 - Pattern detection (with temporal decay)
@@ -16,7 +16,7 @@ The Autonomous Learning System (ALS) is fully operational with:
 - Success tracking in reflections
 - Hard-coded guardrails (25 rules)
 - Cross-profile council learning (daily 2 AM)
-- **GEPA evolutionary optimization** (daily 4 AM)
+
 
 ## Architecture
 
@@ -24,14 +24,14 @@ The Autonomous Learning System (ALS) is fully operational with:
 Task Completed
      ↓
 Reflection Engine (triggers on 5+ tool calls or errors)
-     ↓                    ↓
-Store in Honcho     Queue for GEPA (if skill_candidate)
-     ↓                    ↓
-Pattern Detector    GEPA Optimization (nightly 4 AM)
-     ↓                    ↓
-ALS Coordinator     Evolved skill + performance diff
-     ↓                    ↓
-Create Skills ←────────────┘
+     ↓
+Store in Honcho
+     ↓
+Pattern Detector
+     ↓
+ALS Coordinator
+     ↓
+Create Skills
      ↓
 Behavioral Enforcement (25 hard-coded rules)
      ↓
@@ -46,7 +46,7 @@ Distribute to all 7 profiles
 - Generates reflections after tasks (5+ tool calls or errors)
 - **Success tracking**: success, success_confidence, error_rate
 - Stores in Honcho (primary) + file backup
-- **Triggers GEPA queue** when `skill_candidate: true`
+
 - 259+ reflections in Honcho
 
 ### 2. Learning Hooks (`agent/learning_hooks.py`)
@@ -62,24 +62,17 @@ Distribute to all 7 profiles
 - Creates council guardrails
 - Distributes to all profiles via Honcho
 
-### 4. GEPA Bridge (`agent/gepa_bridge.py`)
-- Connects ALS to hermes-agent-self-evolution (DSPy + GEPA)
-- `queue_skill_for_evolution()` — queues skill candidates
-- `run_evolution_batch()` — runs GEPA optimization
-- `sync_new_skills_to_gepa()` — copies skills between directories
-- Daily cron at 4 AM, processes up to 2 candidates per batch
-
-### 5. Honcho Integration
+### 4. Honcho Integration
 - 6 learning tables in PostgreSQL
 - reflections, council_patterns, council_guardrails, tool_metrics, learning_sync_log, domain_specialists
 - Messages API for overflow storage
 
-### 6. Behavioral Guardrails (`agent/behavioral_guardrails.py`)
+### 5. Behavioral Guardrails (`agent/behavioral_guardrails.py`)
 - **25 hard-coded regex rules** (CANNOT be circumvented)
 - Runs on EVERY response via `learning_hooks.py`
 - Categories: Gateway, Deletion, Docker, SSH, Process, Git, Cron, Config, Verification
 
-### 7. Integration Guardrails (`agent/integration_guardrails.py`)
+### 6. Integration Guardrails (`agent/integration_guardrails.py`)
 - **13 checks** verifying all components are wired together
 - Catches silent failures where files exist but aren't integrated
 - Runs in daily briefing (8 AM)
@@ -91,8 +84,7 @@ Distribute to all 7 profiles
 |-----|----------|---------|
 | Pattern Detection | Every 6 hours | Tool usage stats |
 | Council Learning Sync | Daily 2 AM | Cross-profile patterns |
-| GEPA Skill Evolution | Daily 4 AM | Evolve queued skill candidates |
-| Daily Briefing | Daily 8 AM | Full system health + GEPA status |
+| Daily Briefing | Daily 8 AM | Full system health |
 
 ## Hard-Coded Guardrails (25 Rules)
 
@@ -120,11 +112,10 @@ Distribute to all 7 profiles
 - `agent/council_learning_orchestrator.py` - Cross-profile sync
 - `agent/behavioral_guardrails.py` - 25 hard-coded rules
 - `agent/integration_guardrails.py` - Wiring verification (13 checks)
-- `agent/gepa_bridge.py` - ALS → GEPA bridge
 - `agent/tool_metrics_tracker.py` - Tool performance tracking
 - `migrations/001_learning_tables.sql` - Honcho tables
 - `~/.hermes/scripts/evolution-assess.py` - Learning data assessment
 
 ## Related Skills
 - `integration-guardrails` — verifies all wiring is connected
-- `self-evolution` — GEPA + ALS self-improvement loop
+- `self-evolution` — standalone upstream evolutionary optimization

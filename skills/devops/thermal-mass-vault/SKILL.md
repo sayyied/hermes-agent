@@ -25,7 +25,7 @@ W(t) = base_weight × e^(-ln(2) × age_hours / half_life)
 
 - `agent/thermal_mass.py` — Core implementation (ThermalVault, ThermalSignal)
 - `agent/learning_hooks.py` — Deposits signals from reflections/lessons
-- `agent/gepa_bridge.py` — Uses thermal mass to prioritize evolution candidates
+
 
 ## Integration Points
 
@@ -34,17 +34,6 @@ Deposits signals on:
 - Skill candidates (weight 0.8)
 - Lessons learned (weight 0.6 per lesson)
 - Error patterns
-
-### gepa_bridge.py
-- Sorts evolution candidates by thermal weight
-- Runs consolidation after each batch
-- Reports thermal stats in batch results
-
-### Cron (Nightly GEPA)
-Consolidation runs automatically during the 4 AM GEPA skill evolution job:
-- Prunes cold signals
-- Re-clusters remaining signals
-- Reports thermal snapshot
 
 ## Usage
 
@@ -64,7 +53,7 @@ hot = vault.get_hot_signals(min_weight=0.2)
 # Get triggered clusters (enough mass to act on)
 triggered = vault.get_triggered_clusters()
 
-# Thermal snapshot for GEPA
+# Current thermal snapshot
 snapshot = vault.thermal_snapshot()
 
 # Nightly consolidation
