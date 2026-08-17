@@ -1,0 +1,270 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hermes-agent.local/schemas/development-evidence-receipt.v1.schema.json",
+  "title": "Hermes development evidence receipt v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "receipt_type", "receipt_id", "created_at", "task_id",
+    "capability_ids", "acceptance_ids", "acceptance_capability_links", "actor", "delegated_contributors",
+    "repository", "authority_references", "surfaces", "observations", "commands",
+    "artifacts", "attribution_evidence", "predecessor_receipts", "review_registry", "limitations", "blockers", "unresolved_risks", "decision",
+    "excluded_claims", "observed_states"
+  ],
+  "properties": {
+    "schema_version": {"const": "development_evidence_receipt.v1"},
+    "receipt_type": {
+      "enum": ["capability_checkpoint", "domain_review", "integration_review", "veto", "veto_lift", "final_candidate_review"]
+    },
+    "receipt_id": {"type": "string", "pattern": "^dev-evidence-[0-9a-f]{64}$"},
+    "created_at": {"type": "string", "format": "date-time"},
+    "task_id": {"type": "string", "minLength": 1},
+    "capability_ids": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+    "acceptance_ids": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+    "acceptance_capability_links": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/acceptanceCapabilityLink"}},
+    "actor": {"$ref": "#/$defs/actor"},
+    "delegated_contributors": {"type": "array", "items": {"$ref": "#/$defs/contributor"}},
+    "repository": {"$ref": "#/$defs/repository"},
+    "authority_references": {
+      "type": "object", "additionalProperties": false,
+      "required": ["capability_register", "acceptance_map"],
+      "properties": {
+        "capability_register": {"$ref": "#/$defs/authorityReference"},
+        "acceptance_map": {"$ref": "#/$defs/authorityReference"}
+      }
+    },
+    "surfaces": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/surface"}},
+    "observations": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/observation"}},
+    "commands": {"type": "array", "items": {"$ref": "#/$defs/command"}},
+    "artifacts": {"type": "array", "items": {"$ref": "#/$defs/artifact"}},
+    "attribution_evidence": {"type": "array", "items": {"$ref": "#/$defs/attributionEvidence"}},
+    "predecessor_receipts": {"type": "array", "items": {"$ref": "#/$defs/predecessorReceipt"}},
+    "review_registry": {"$ref": "#/$defs/reviewRegistry"},
+    "limitations": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "blockers": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "unresolved_risks": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "decision": {"$ref": "#/$defs/decision"},
+    "excluded_claims": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+    "observed_states": {"type": "array", "items": {"$ref": "#/$defs/observedState"}},
+    "denominator": {"$ref": "#/$defs/denominator"}
+  },
+  "$defs": {
+    "actor": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "name", "attribution_refs"],
+      "properties": {
+        "kind": {"enum": ["sayeeda", "named_profile", "generic_worker", "human", "ci"]},
+        "name": {"type": "string", "minLength": 1},
+        "profile": {"type": "string", "minLength": 1},
+        "session_id": {"type": "string", "minLength": 1},
+        "trace_id": {"type": "string", "minLength": 1},
+        "attribution_refs": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^attribution:[A-Za-z0-9._-]+$"}}
+      }
+    },
+    "contributor": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "name", "scope", "mutable_paths"],
+      "properties": {
+        "kind": {"enum": ["named_profile", "generic_worker", "human", "ci"]},
+        "name": {"type": "string", "minLength": 1},
+        "profile": {"type": "string", "minLength": 1},
+        "session_id": {"type": "string", "minLength": 1},
+        "trace_id": {"type": "string", "minLength": 1},
+        "scope": {"type": "string", "minLength": 1},
+        "mutable_paths": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "repository": {
+      "type": "object", "additionalProperties": false,
+      "required": ["path", "base_commit", "head_commit", "head_tree", "dirty", "candidate_id"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "base_commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "head_commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "head_tree": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "dirty": {
+          "type": "object", "additionalProperties": false,
+          "required": ["is_dirty", "entries", "digest"],
+          "properties": {
+            "is_dirty": {"type": "boolean"},
+            "entries": {"type": "array", "items": {"$ref": "#/$defs/dirtyEntry"}},
+            "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+          }
+        },
+        "candidate_id": {"type": "string", "pattern": "^candidate-[0-9a-f]{64}$"}
+      }
+    },
+    "dirtyEntry": {
+      "type": "object", "additionalProperties": false,
+      "required": ["status", "path", "index", "worktree"],
+      "properties": {
+        "status": {"type": "string", "minLength": 1},
+        "path": {"type": "string", "minLength": 1},
+        "old_path": {"type": "string", "minLength": 1},
+        "index": {"oneOf": [{"$ref": "#/$defs/indexEntry"}, {"type": "null"}]},
+        "worktree": {"$ref": "#/$defs/worktreeEntry"}
+      }
+    },
+    "indexEntry": {
+      "type": "object", "additionalProperties": false,
+      "required": ["mode", "object", "stage"],
+      "properties": {
+        "mode": {"type": "string", "minLength": 1},
+        "object": {"type": "string", "minLength": 1},
+        "stage": {"type": "string", "minLength": 1}
+      }
+    },
+    "worktreeEntry": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "mode", "sha256", "link_target", "submodule_head", "submodule_dirty_digest"],
+      "properties": {
+        "kind": {"enum": ["absent", "file", "symlink", "directory", "submodule", "other"]},
+        "mode": {"type": ["string", "null"]},
+        "sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+        "link_target": {"type": ["string", "null"]},
+        "submodule_head": {"type": ["string", "null"], "pattern": "^[0-9a-f]{40}$"},
+        "submodule_dirty_digest": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "authorityReference": {
+      "type": "object", "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "surface": {
+      "type": "object", "additionalProperties": false,
+      "required": ["path", "mode"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "mode": {"enum": ["changed", "inspected"]}
+      }
+    },
+    "observation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["acceptance_id", "disposition", "summary", "evidence_refs", "evidence_types", "requires_ui", "required_ui_evidence"],
+      "properties": {
+        "acceptance_id": {"type": "string", "minLength": 1},
+        "disposition": {
+          "enum": ["pending", "in_progress", "implemented_unverified", "locally_verified", "domain_verified", "integration_verified", "blocked_with_evidence", "deferred_by_travis", "vetoed", "final_candidate_pass"]
+        },
+        "summary": {"type": "string", "minLength": 1},
+        "evidence_refs": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "evidence_types": {
+          "type": "array", "uniqueItems": true,
+          "items": {"enum": ["source", "test", "cli", "api", "backend", "static", "browser", "screenshot", "interaction", "mobile", "desktop", "trace", "profile_session", "artifact", "human_observation"]}
+        },
+        "requires_ui": {"type": "boolean"},
+        "required_ui_evidence": {"type": "array", "uniqueItems": true, "items": {"enum": ["visual", "interaction"]}}
+      }
+    },
+    "command": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "command", "exit_code", "evidence_type", "output_path", "output_sha256", "started_at", "finished_at"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
+        "command": {"type": "string", "minLength": 1},
+        "exit_code": {"type": "integer"},
+        "evidence_type": {"enum": ["test", "cli", "api", "backend", "browser", "interaction", "mobile", "desktop", "trace"]},
+        "output_path": {"type": "string", "minLength": 1},
+        "output_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "started_at": {"type": "string", "format": "date-time"},
+        "finished_at": {"type": "string", "format": "date-time"}
+      }
+    },
+    "artifact": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "path", "sha256", "media_type", "evidence_type"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
+        "path": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "media_type": {"type": "string", "minLength": 1},
+        "evidence_type": {"enum": ["source", "test", "cli", "api", "backend", "static", "browser", "screenshot", "interaction", "mobile", "desktop", "trace", "profile_session", "artifact", "human_observation"]},
+        "candidate_id": {"type": "string", "pattern": "^candidate-[0-9a-f]{64}$"},
+        "acceptance_ids": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "surface": {"type": "string", "minLength": 1},
+        "state": {"type": "string", "minLength": 1},
+        "captured_at": {"type": "string", "format": "date-time"}
+      },
+      "allOf": [{
+        "if": {"properties": {"evidence_type": {"enum": ["browser", "screenshot", "interaction", "mobile", "desktop"]}}},
+        "then": {"required": ["candidate_id", "acceptance_ids", "surface", "state", "captured_at"]}
+      }]
+    },
+    "attributionEvidence": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "kind", "source", "profile", "candidate_id", "path", "sha256"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
+        "kind": {"enum": ["profile_session", "trace"]},
+        "source": {"enum": ["profile_session_db", "b2b_state_db"]},
+        "profile": {"type": "string", "minLength": 1},
+        "session_id": {"type": "string", "minLength": 1},
+        "trace_id": {"type": "string", "minLength": 1},
+        "candidate_id": {"type": "string", "pattern": "^candidate-[0-9a-f]{64}$"},
+        "path": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "predecessorReceipt": {
+      "type": "object", "additionalProperties": false,
+      "required": ["receipt_id", "receipt_type", "decision_status", "actor_profile", "candidate_id", "supersedes", "path", "sha256"],
+      "properties": {
+        "receipt_id": {"type": "string", "pattern": "^dev-evidence-[0-9a-f]{64}$"},
+        "receipt_type": {"enum": ["domain_review", "veto", "veto_lift", "final_candidate_review"]},
+        "decision_status": {"enum": ["pass", "veto", "lift"]},
+        "actor_profile": {"type": "string", "minLength": 1},
+        "candidate_id": {"type": "string", "pattern": "^candidate-[0-9a-f]{64}$"},
+        "supersedes": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^dev-evidence-[0-9a-f]{64}$"}},
+        "path": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "acceptanceCapabilityLink": {
+      "type": "object", "additionalProperties": false,
+      "required": ["acceptance_id", "capability_id"],
+      "properties": {
+        "acceptance_id": {"type": "string", "minLength": 1},
+        "capability_id": {"type": "string", "minLength": 1}
+      }
+    },
+    "reviewRegistry": {
+      "type": "object", "additionalProperties": false,
+      "required": ["root", "receipt_ids", "digest"],
+      "properties": {
+        "root": {"type": "string", "minLength": 1},
+        "receipt_ids": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^dev-evidence-[0-9a-f]{64}$"}},
+        "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "decision": {
+      "type": "object", "additionalProperties": false,
+      "required": ["status", "supersedes"],
+      "properties": {
+        "status": {"enum": ["none", "pending", "pass", "veto", "lift"]},
+        "supersedes": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "observedState": {
+      "type": "object", "additionalProperties": false,
+      "required": ["claim", "value", "evidence_ref"],
+      "properties": {
+        "claim": {"enum": ["commit", "push", "pull_request", "merge", "deployment", "release"]},
+        "value": {"type": "string", "minLength": 1},
+        "evidence_ref": {"type": "string", "minLength": 1}
+      }
+    },
+    "denominator": {
+      "type": "object", "additionalProperties": false,
+      "required": ["acceptance_ids", "unresolved_acceptance_ids", "active_veto_receipt_ids"],
+      "properties": {
+        "acceptance_ids": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "unresolved_acceptance_ids": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "active_veto_receipt_ids": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^dev-evidence-[0-9a-f]{64}$"}}
+      }
+    }
+  }
+}

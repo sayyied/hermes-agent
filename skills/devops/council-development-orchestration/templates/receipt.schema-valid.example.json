@@ -1,0 +1,45 @@
+{
+  "schema_version": "development_evidence_receipt.v1",
+  "receipt_type": "capability_checkpoint",
+  "receipt_id": "dev-evidence-d8f70de201935a71568142c2961348cb542bbea29ce7d7ae3d0a2140beb23001",
+  "created_at": "2026-08-16T12:00:00Z",
+  "task_id": "example-task",
+  "capability_ids": ["EXAMPLE-001"],
+  "acceptance_ids": ["EXAMPLE-A01"],
+  "acceptance_capability_links": [{"acceptance_id": "EXAMPLE-A01", "capability_id": "EXAMPLE-001"}],
+  "actor": {"kind": "sayeeda", "name": "Sayeeda", "attribution_refs": []},
+  "delegated_contributors": [],
+  "repository": {
+    "path": "/example/repository",
+    "base_commit": "0000000000000000000000000000000000000000",
+    "head_commit": "1111111111111111111111111111111111111111",
+    "head_tree": "2222222222222222222222222222222222222222",
+    "dirty": {"is_dirty": false, "entries": [], "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+    "candidate_id": "candidate-3333333333333333333333333333333333333333333333333333333333333333"
+  },
+  "authority_references": {
+    "capability_register": {"path": "docs/example.md", "sha256": "4444444444444444444444444444444444444444444444444444444444444444"},
+    "acceptance_map": {"path": "docs/example.md", "sha256": "4444444444444444444444444444444444444444444444444444444444444444"}
+  },
+  "surfaces": [{"path": "scripts/example.py", "mode": "inspected"}],
+  "observations": [{
+    "acceptance_id": "EXAMPLE-A01",
+    "disposition": "blocked_with_evidence",
+    "summary": "Schema-valid example; no product-completion claim.",
+    "evidence_refs": [],
+    "evidence_types": [],
+    "requires_ui": false,
+    "required_ui_evidence": []
+  }],
+  "commands": [],
+  "artifacts": [],
+  "attribution_evidence": [],
+  "predecessor_receipts": [],
+  "review_registry": {"root": ".hermes-work/evidence", "receipt_ids": [], "digest": "5555555555555555555555555555555555555555555555555555555555555555"},
+  "limitations": ["Illustrative schema fixture only."],
+  "blockers": ["No live repository or evidence files are attached."],
+  "unresolved_risks": [],
+  "decision": {"status": "none", "supersedes": []},
+  "excluded_claims": ["commit", "push", "pull_request", "merge", "deployment", "release"],
+  "observed_states": []
+}

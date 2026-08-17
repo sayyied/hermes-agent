@@ -1,6 +1,6 @@
 # Council Development Orchestration and Evidence — Integrated Implementation Plan
 
-Status: PLANNED / IMPLEMENTATION NOT STARTED
+Status: IMPLEMENTED / CANDIDATE-BOUND CLOSURE EXTERNALIZED TO EVIDENCE REGISTRY
 
 Date: 2026-08-15
 
@@ -9,6 +9,8 @@ Repository: `/home/tcf/.hermes/hermes-agent`
 Baseline branch: `main-dashboard-upgrade-20260603-181132`
 
 Baseline HEAD: `5d0b063dd65f7de4ad4d884acfa428c9238b5566`
+
+Implementation starting commit: `ed34b24f8daeda0406f1ac77042ba66c96f611ac`
 
 Implementation branch: `council-development-orchestration-v1`
 
@@ -309,7 +311,8 @@ Create:
 - `skills/devops/council-development-orchestration/SKILL.md`
 - `skills/devops/council-development-orchestration/templates/specialist-brief.md`
 - `skills/devops/council-development-orchestration/templates/generic-worker-brief.md`
-- `skills/devops/council-development-orchestration/templates/checkpoint-receipt.example.json`
+- `skills/devops/council-development-orchestration/templates/capture-input.example.json`
+- `skills/devops/council-development-orchestration/templates/receipt.schema-valid.example.json`
 - `skills/devops/council-development-orchestration/references/evidence-receipt-contract.md`
 
 The skill contains the operating model, complexity gate, path-ownership rules, compact handoff contract, risk triggers, receipt lifecycle, verification levels, and anti-patterns. It links instead of duplicating detailed B2B/exact-candidate doctrine from `seven-profiles`, `council-consultation-evidence`, `repo-first-command-brief-orchestration`, and `karpathy-guidelines`.
@@ -427,16 +430,16 @@ Then pilot it on one real multi-surface capability in an active product before a
 
 | ID | Capability | Implementation surface | Disposition |
 |---|---|---|---|
-| CDO-001 | Shallow specialist-led delegation contract | workflow skill + SOUL invariants | planned |
-| CDO-002 | Compact generic-worker brief and handoff | workflow skill templates | planned |
-| CDO-003 | One-owner-per-path and interface sync controls | workflow skill | planned |
-| CDO-004 | Evidence receipt v1 schema | repo schema | planned |
-| CDO-005 | Deterministic capture/validation CLI | repo script | planned |
-| CDO-006 | Candidate/staleness semantic validation | script + tests | planned |
-| CDO-007 | Named-profile attribution and veto lineage | skill + schema + SOULs | planned |
-| CDO-008 | Local evidence storage and churn control | skill + script | planned |
-| CDO-009 | Exact current-setup rollout verification | profile/SOUL/skill resolution checks | planned |
-| CDO-010 | Real-product pilot and final Adila gate | pilot receipt + attributable review | planned |
+| CDO-001 | Shallow specialist-led delegation contract | workflow skill + SOUL invariants | implemented / locally verified |
+| CDO-002 | Compact generic-worker brief and handoff | workflow skill templates | implemented / pilot verified |
+| CDO-003 | One-owner-per-path and interface sync controls | workflow skill | implemented / locally verified |
+| CDO-004 | Evidence receipt v1 schema | repo schema | implemented / locally verified |
+| CDO-005 | Deterministic capture/validation CLI | repo script | implemented / locally verified |
+| CDO-006 | Candidate/staleness semantic validation | script + tests | implemented / locally verified |
+| CDO-007 | Named-profile attribution and veto lineage | skill + schema + SOULs | implemented / gate enforced by pinned current-candidate decisions |
+| CDO-008 | Local evidence storage and churn control | skill + script | implemented / locally verified |
+| CDO-009 | Exact current-setup rollout verification | profile/SOUL/skill resolution checks | implemented / locally verified |
+| CDO-010 | Rollout pilot and final Adila gate | pilot receipt + attributable review | implemented / final outcome lives in candidate-bound receipts |
 
 No row may silently disappear. It must become verified, blocked with evidence, or explicitly deferred/removed by Travis.
 
@@ -454,8 +457,49 @@ No row may silently disappear. It must become verified, blocked with evidence, o
 | CDO-A08 | CDO-008 | Validation performs no writes; active receipts stay outside tracked source by default. |
 | CDO-A09 | CDO-009 | Root and all seven named specialist profiles resolve the workflow skill and required SOUL markers in fresh profile-scoped checks. |
 | CDO-A10 | CDO-010 | One integrated candidate is independently verified and receives an attributable Adila decision; any veto remains active until re-review. |
-| CDO-A11 | all | Current `delegate_task` regression tests remain green; no core delegation behavior or config changes are required. |
-| CDO-A12 | all | Git diff contains only authorized workflow, schema, script, test, skill, SOUL, and synchronized Wiki changes. |
+| CDO-A11 | CDO-001 | Current `delegate_task` regression tests show no new failure relative to the implementation starting commit; unchanged baseline debt remains explicit and does not justify a core delegation/config change. |
+| CDO-A12 | CDO-010 | Git diff contains only authorized workflow, schema, script, test, skill, SOUL, and synchronized Wiki changes. |
+
+### 8.1 Final implementation disposition and candidate-bound closure
+
+The implementation remains one continuous workstream. No packet, phase, Kanban board, core delegation change, or tracked receipt ledger was added. Root and all seven named profiles have backed-up SOUL files and exact synchronized local copies of the shared skill. Fresh resolution, specialist decisions, veto supersession, Adila's final decision, and Git closeout are deliberately verified outside the tracked candidate and recorded in content-addressed receipts/session evidence; hard-coding their IDs here would mutate and invalidate the candidate they review.
+
+| Acceptance ID | Current disposition | Candidate-bound evidence state |
+|---|---|---|
+| CDO-A01 | implemented / final-envelope verified | root/ada/makeda/amara/lakshmi/shifa/adila/zaha resolution probe must resolve one synchronized skill and the role-preserving SOUL contract |
+| CDO-A02 | verified | real Hermes async generic-worker pilot completed with all six compact return fields, no mutable paths, and explicit non-Council/non-verdict authority |
+| CDO-A03 | verified | overlap, duplicate-owner, and disjoint-path focused tests pass |
+| CDO-A04 | verified | Draft 2020-12 schema and schema-valid receipt fixture pass; `lift` is consistent across schema/runtime/tests/docs; malformed statuses fail as controlled CLI errors |
+| CDO-A05 | verified | repeated same-state capture produces identical canonical JSON/receipt ID |
+| CDO-A06 | verified | HEAD/tree/dirty/index/mode/symlink/content and dirty-submodule drift, omitted evidence, canonical-link mismatch, weak UI proof, failed interaction laundering, and unstructured external claims fail focused tests |
+| CDO-A07 | implemented / candidate gate enforced | historical Makeda veto is authority-pinned and attributable; exact decision parsing, registry attribution revalidation, required profile/status denominator, and same-profile/current-candidate lift lineage fail closed |
+| CDO-A08 | verified | validation is read-only; `.hermes-work/` is ignored; review registry contains receipts, not a duplicate requirements ledger |
+| CDO-A09 | implemented / final-envelope verified | every fresh profile process must resolve exactly one synchronized `council-development-orchestration` skill and required SOUL marker |
+| CDO-A10 | implemented / candidate gate enforced | final PASS requires the complete denominator, current-candidate Ada PASS and Makeda LIFT, no active veto, every row passing, and attributable read-only Adila PASS |
+| CDO-A11 | blocked with baseline evidence | the unchanged starting commit and current candidate both produce 92 passing and the same 2 failing delegation tests; no core delegation behavior/config was changed because this does not prove the edge-based CDO design insufficient |
+| CDO-A12 | final-verifier enforced | exact changed/untracked paths and protected surfaces are inspected once after candidate freeze; post-freeze source changes invalidate review |
+
+`CDO-A11` is not silently waived: the two failures are pre-existing baseline debt in composite blocked-tool subtraction and missing-model provider fallback. They are outside the authorized edge implementation and remain explicit until repaired in a separately justified core-delegation change.
+
+### 8.2 Controlling predecessor evidence
+
+The following historical Makeda veto remains part of the canonical predecessor denominator until an attributable same-profile lift on the current candidate names it exactly. Keeping this ID in repository authority makes deletion from ignored local receipt storage fail closed during final validation rather than silently erasing the blocker.
+
+REQUIRED_VETO_RECEIPT: dev-evidence-c3e3997ffc961b45163d8526f37a8bf19b6b83faef2db6a0b3e8230b1d19da4b
+REQUIRED_FINAL_DECISION: ada=pass
+REQUIRED_FINAL_DECISION: makeda=lift
+REQUIRED_EVIDENCE_POLICY: CDO-A01=artifact:profile-resolution
+REQUIRED_EVIDENCE_POLICY: CDO-A02=artifact:generic-worker-pilot
+REQUIRED_EVIDENCE_POLICY: CDO-A03=command:ownership-tests
+REQUIRED_EVIDENCE_POLICY: CDO-A04=command:schema-tests
+REQUIRED_EVIDENCE_POLICY: CDO-A05=command:capture-determinism-tests
+REQUIRED_EVIDENCE_POLICY: CDO-A06=command:semantic-negative-tests
+REQUIRED_EVIDENCE_POLICY: CDO-A07=command:attribution-veto-tests
+REQUIRED_EVIDENCE_POLICY: CDO-A08=command:read-only-storage-tests
+REQUIRED_EVIDENCE_POLICY: CDO-A09=artifact:profile-resolution
+REQUIRED_EVIDENCE_POLICY: CDO-A10=attribution:adila-final
+REQUIRED_EVIDENCE_POLICY: CDO-A11=command:delegation-current,command:delegation-baseline
+REQUIRED_EVIDENCE_POLICY: CDO-A12=command:final-diff-check
 
 ## 9. Verification sequence
 
@@ -502,7 +546,7 @@ This plan does not authorize:
 - provider, model, credential, permission, cron, systemd, or autostart changes;
 - raising delegation depth or concurrency;
 - subagent dangerous-command auto-approval;
-- public release, publishing, push, PR, merge, or deployment;
+- public release, publishing, PR, merge, or deployment; the existing feature-branch commit/push is separately authorized only for this closeout;
 - automatic execution of commands stored in receipts;
 - a central Council database or new core Hermes model tool;
 - a mandatory Kanban board;

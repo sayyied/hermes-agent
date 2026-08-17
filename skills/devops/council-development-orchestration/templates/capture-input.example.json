@@ -1,0 +1,54 @@
+{
+  "receipt_type": "capability_checkpoint",
+  "created_at": "2026-08-16T12:00:00Z",
+  "task_id": "example-task",
+  "capability_ids": ["EXAMPLE-001"],
+  "acceptance_ids": ["EXAMPLE-A01"],
+  "acceptance_capability_links": [{"acceptance_id": "EXAMPLE-A01", "capability_id": "EXAMPLE-001"}],
+  "actor": {"kind": "sayeeda", "name": "Sayeeda", "attribution_refs": []},
+  "delegated_contributors": [
+    {
+      "kind": "generic_worker",
+      "name": "bounded-test-worker",
+      "scope": "Run the focused test only",
+      "mutable_paths": []
+    }
+  ],
+  "authority_references": {
+    "capability_register": {"path": "docs/example-capability-register.md"},
+    "acceptance_map": {"path": "docs/example-acceptance-map.md"}
+  },
+  "surfaces": [{"path": "src/example.py", "mode": "inspected"}],
+  "observations": [
+    {
+      "acceptance_id": "EXAMPLE-A01",
+      "disposition": "locally_verified",
+      "summary": "Focused behavior was observed.",
+      "evidence_refs": ["command:focused-test"],
+      "evidence_types": ["test"],
+      "requires_ui": false,
+      "required_ui_evidence": []
+    }
+  ],
+  "commands": [
+    {
+      "id": "focused-test",
+      "command": "python -m pytest tests/test_example.py -q",
+      "exit_code": 0,
+      "evidence_type": "test",
+      "output_path": "/tmp/development-evidence-focused-test.log",
+      "output_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "started_at": "2026-08-16T11:59:00Z",
+      "finished_at": "2026-08-16T12:00:00Z"
+    }
+  ],
+  "artifacts": [],
+  "attribution_evidence": [],
+  "predecessor_receipts": [],
+  "limitations": [],
+  "blockers": [],
+  "unresolved_risks": [],
+  "decision": {"status": "none", "supersedes": []},
+  "excluded_claims": ["commit", "push", "pull_request", "merge", "deployment", "release"],
+  "observed_states": []
+}
