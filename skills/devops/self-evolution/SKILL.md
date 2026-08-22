@@ -36,6 +36,14 @@ The curated rotation contains only skills with one exact active `SKILL.md`, vali
 
 Do not add a skill merely because a dataset exists. Validate the active artifact size and dataset first. `kanban-orchestrator` is excluded while its baseline exceeds the 15,000-character constraint.
 
+## Golden-dataset contract
+
+Weekly benchmarks are fixed, hand-authored artifacts under `datasets/skills/<skill>/`, not raw session exports. Each target must have a matching `manifest.toml` plus 6 train, 3 validation, and 3 holdout JSONL cases. Every case uses `source: golden`, a concise standalone task, and a direct outcome rubric.
+
+Run `evolution.core.golden_dataset_quality.validate_golden_dataset` before any model call. It must reject transcript/reply/compaction wrappers and role-message payloads, cross-platform machine-local paths, evaluator meta-prose, malformed fields, exact or high-overlap cases across splits, weak split counts, unseen holdout categories, and target-manifest/frontmatter mismatch. Use the validator's parsed-row snapshot directly so files are not reread after validation. Session history may identify a weakness, but rewrite it into a minimal reusable benchmark case; never paste the transcript into golden data. Keep holdout fixed and unseen by optimization. The weekly child must receive a temporary snapshot of the selected skill directory, never the active Hermes repository path; refuse symlinks, hash the bounded active directory before and after even on timeout/process error, and fail with `NO PROMOTION` on any integrity change. Accept proposal metrics only when exactly one new artifact carries the invocation nonce passed to the child and matches the target, run timestamp, GEPA engine, budget, and validated split counts; never attribute stale or concurrent output.
+
+Dataset validation passing does not prove the optimizer objective is healthy. If clean data still yields whole-document prompt rewrites or candidates above the growth cap, retain `PARTIAL`, preserve the hard constraint, and repair artifact-native objective/export behavior rather than contaminating data or loosening limits.
+
 ## Safe evolution loop
 
 1. ASSESS
