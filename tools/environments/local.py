@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from hermes_cli._subprocess_compat import windows_hide_flags
 _IS_WINDOWS = platform.system() == "Windows"
 
 logger = logging.getLogger(__name__)
+_SYSTEMD_SCOPE_FALLBACK_WARNED = False
 
 
 def _msys_to_windows_path(cwd: str) -> str:
@@ -1829,6 +1831,42 @@ class LocalEnvironment(BaseEnvironment):
         args = [bash, "-l", "-c", cmd_string] if login else [bash, "-c", cmd_string]
         run_env = _make_run_env(self.env)
 
+        scope_unit = ""
+        if not _IS_WINDOWS:
+            try:
+                # Import lazily: process_registry imports this module for shared
+                # local-shell helpers. At execution time both modules are fully
+                # initialized, so this avoids an import-time cycle while reusing
+                # the proven background-worker scope machinery (#70716).
+                from tools.process_registry import (
+                    _build_systemd_scope_argv,
+                    _current_supervised_gateway_unit,
+                    _is_supervised_gateway_process,
+                    _systemd_run_user_scope_available,
+                )
+
+                in_supervised_gateway = _is_supervised_gateway_process()
+                if in_supervised_gateway and _systemd_run_user_scope_available():
+                    suffix = f"{os.getpid()}-{uuid.uuid4().hex[:12]}"
+                    args = _build_systemd_scope_argv(
+                        args,
+                        unit_suffix=suffix,
+                        unit_prefix="hermes-tool-fg",
+                        apply_worker_memory_limit=False,
+                        part_of=_current_supervised_gateway_unit(),
+                    )
+                    scope_unit = f"hermes-tool-fg-{suffix}.scope"
+                elif in_supervised_gateway:
+                    global _SYSTEMD_SCOPE_FALLBACK_WARNED
+                    if not _SYSTEMD_SCOPE_FALLBACK_WARNED:
+                        logger.warning(
+                            "Foreground local tool workloads are sharing the gateway "
+                            "cgroup because systemd-run --user --scope is unavailable."
+                        )
+                        _SYSTEMD_SCOPE_FALLBACK_WARNED = True
+            except Exception as exc:
+                logger.debug("Could not prepare foreground systemd scope: %s", exc)
+
         # Recover when the cwd has been deleted out from under us — usually by
         # a previous tool call that ran ``rm -rf`` on its own working dir
         # (issue #17558).  Popen would otherwise raise FileNotFoundError on
@@ -1876,6 +1914,8 @@ class LocalEnvironment(BaseEnvironment):
                 proc._hermes_pgid = os.getpgid(proc.pid)
             except ProcessLookupError:
                 pass
+            if scope_unit:
+                setattr(proc, "_hermes_systemd_unit", scope_unit)
 
         if stdin_data is not None:
             _pipe_stdin(proc, stdin_data)
@@ -2005,6 +2045,20 @@ class LocalEnvironment(BaseEnvironment):
                 proc.kill()
             except Exception:
                 pass
+        finally:
+            self._stop_foreground_scope(proc)
+
+    @staticmethod
+    def _stop_foreground_scope(proc) -> None:
+        unit = getattr(proc, "_hermes_systemd_unit", "")
+        if not unit:
+            return
+        try:
+            from tools.process_registry import _stop_systemd_unit
+
+            _stop_systemd_unit(unit)
+        except Exception as exc:
+            logger.debug("Could not stop foreground systemd scope %s: %s", unit, exc)
 
     def _update_cwd(self, result: dict):
         """Update cwd from the stdout marker emitted by the wrapped command.

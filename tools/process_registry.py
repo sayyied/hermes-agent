@@ -227,8 +227,10 @@ def _systemd_run_user_scope_available() -> bool:
                     result = subprocess.run(
                         [
                             binary, "--user", "--scope", "--quiet",
+                            "--expand-environment=no",
                             "--unit", probe_unit,
                             "--collect",
+                            "--slice", "hermes-tools.slice",
                             "--property", "MemoryAccounting=yes",
                             "--property", f"MemoryMax={_worker_memory_max_bytes()}",
                             "--property", "OOMPolicy=kill",
@@ -280,9 +282,30 @@ def _is_supervised_gateway_process() -> bool:
         return False
 
 
+def _current_supervised_gateway_unit() -> str:
+    """Return this gateway's systemd service unit from its live cgroup path."""
+    try:
+        with open("/proc/self/cgroup", encoding="utf-8") as handle:
+            for line in handle:
+                cgroup_path = line.rstrip().split(":", 2)[-1]
+                for component in reversed(cgroup_path.split("/")):
+                    if (
+                        component.startswith("hermes-gateway")
+                        and component.endswith(".service")
+                    ):
+                        return component
+    except OSError as exc:
+        logger.debug("Could not resolve gateway systemd unit from cgroup: %s", exc)
+    return ""
+
+
 def _build_systemd_scope_argv(
     shell_argv: List[str],
     unit_suffix: str,
+    *,
+    unit_prefix: str = "hermes-worker",
+    apply_worker_memory_limit: bool = True,
+    part_of: str = "",
 ) -> List[str]:
     """Wrap *shell_argv* in a ``systemd-run --user --scope`` invocation.
 
@@ -298,25 +321,31 @@ def _build_systemd_scope_argv(
         # Caller should have checked _systemd_run_user_scope_available();
         # guard anyway so we never pass None into Popen.
         return shell_argv
-    unit_name = f"hermes-worker-{unit_suffix}"
-    memory_max = _worker_memory_max_bytes()
-    return [
+    unit_name = f"{unit_prefix}-{unit_suffix}"
+    argv = [
         binary,
         "--user",
         "--scope",
         "--quiet",
+        "--expand-environment=no",
         "--unit",
         unit_name,
         "--collect",
+        "--slice",
+        "hermes-tools.slice",
         "--property",
         "MemoryAccounting=yes",
-        "--property",
-        f"MemoryMax={memory_max}",
-        "--property",
-        "OOMPolicy=kill",
-        "--",
-        *shell_argv,
     ]
+    if apply_worker_memory_limit:
+        argv.extend([
+            "--property",
+            f"MemoryMax={_worker_memory_max_bytes()}",
+            "--property",
+            "OOMPolicy=kill",
+        ])
+    if part_of:
+        argv.extend(["--property", f"PartOf={part_of}"])
+    return [*argv, "--", *shell_argv]
 
 
 def _stop_systemd_unit(unit_name: str) -> bool:
