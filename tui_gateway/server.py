@@ -6198,9 +6198,9 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
     if cc is None:
         return
 
-    # tail_mode: ctor normalization — unknown/absent values land on "lean",
+    # tail_mode: ctor normalization — unknown/absent values land on "legacy",
     # matching agent_init's default and the compressor's own fallback.
-    default_tail = str(_compressor_ctor_default("tail_mode", "lean"))
+    default_tail = str(_compressor_ctor_default("tail_mode", "legacy"))
     mode = str(compression.get("tail_mode", default_tail) or default_tail)
     mode = mode.strip().lower()
     cc.tail_mode = mode if mode in ("legacy", "lean") else default_tail

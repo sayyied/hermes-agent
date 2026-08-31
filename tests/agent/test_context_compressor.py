@@ -2068,31 +2068,16 @@ class TestUpdateModelBudgets:
         assert comp.tail_token_budget == int(comp.threshold_tokens * comp.summary_target_ratio)
         assert comp.max_summary_tokens == min(int(10_000 * 0.05), 4000)
 
-    def test_default_mode_is_lean(self):
-        """#tail-default-flip: an unconfigured compressor uses the lean tail.
-
-        Behavior contract, not a snapshot: the default-constructed budget must
-        equal the lean clamp for the window, NOT the legacy threshold formula
-        (which on a 1M window would be ~100-170K tokens).
-        """
+    def test_default_mode_is_legacy(self):
+        """An unconfigured compressor avoids lean-mode LLM fan-out."""
         from unittest.mock import patch
-
-        from agent.context_compressor import (
-            LEAN_TAIL_CAP_TOKENS,
-            LEAN_TAIL_FLOOR_TOKENS,
-        )
 
         with patch("agent.context_compressor.get_model_context_length", return_value=1_000_000):
             comp = ContextCompressor("model-big", threshold_percent=0.85, quiet_mode=True)
-        assert comp.tail_mode == "lean"
-        expected = max(
-            LEAN_TAIL_FLOOR_TOKENS,
-            min(LEAN_TAIL_CAP_TOKENS, int(comp.context_length * 0.025)),
+        assert comp.tail_mode == "legacy"
+        assert comp.tail_token_budget == int(
+            comp.threshold_tokens * comp.summary_target_ratio
         )
-        assert comp.tail_token_budget == expected
-        # The legacy hoard for this config would be far larger — prove the
-        # default no longer produces it.
-        assert comp.tail_token_budget < int(comp.threshold_tokens * comp.summary_target_ratio)
 
     def test_update_model_preserves_lean_mode(self):
         """update_model() must recompute the tail through the MODE-AWARE path.
@@ -2110,7 +2095,10 @@ class TestUpdateModelBudgets:
         )
 
         with patch("agent.context_compressor.get_model_context_length", return_value=1_000_000):
-            comp = ContextCompressor("model-a", threshold_percent=0.85, quiet_mode=True)
+            comp = ContextCompressor(
+                "model-a", threshold_percent=0.85, quiet_mode=True,
+                tail_mode="lean",
+            )
         comp.update_model("model-b", context_length=400_000)
         expected = max(
             LEAN_TAIL_FLOOR_TOKENS,
@@ -2129,6 +2117,32 @@ class TestUpdateModelBudgets:
             )
         assert comp.tail_mode == "legacy"
         assert comp.tail_token_budget == int(comp.threshold_tokens * comp.summary_target_ratio)
+
+    def test_lean_chunk_digests_are_bounded_and_time_limited(self):
+        """Lean mode cannot turn one compaction into unbounded LLM calls."""
+        from agent.context_compressor import (
+            _LEAN_DIGEST_MAX_CHUNKS,
+            _LEAN_DIGEST_TIMEOUT_SECONDS,
+        )
+
+        response = MagicMock()
+        response.choices[0].message.content = "digest"
+        turns = [{"role": "tool", "content": "X" * 800_000}]
+        with patch("agent.context_compressor.get_model_context_length", return_value=1_000_000):
+            comp = ContextCompressor(
+                "model-a", threshold_percent=0.85, quiet_mode=True,
+                tail_mode="lean",
+            )
+        with patch("agent.auxiliary_client.call_llm", return_value=response) as call:
+            summary = comp._build_chunk_digests(turns)
+
+        assert call.call_count == _LEAN_DIGEST_MAX_CHUNKS
+        assert call.call_count == 4
+        assert summary.count("### Segment") == _LEAN_DIGEST_MAX_CHUNKS
+        assert all(
+            invocation.kwargs["timeout"] == _LEAN_DIGEST_TIMEOUT_SECONDS
+            for invocation in call.call_args_list
+        )
 
 
 class TestUpdateModelResetsCalibration:

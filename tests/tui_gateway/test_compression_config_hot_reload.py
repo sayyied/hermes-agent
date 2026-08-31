@@ -142,11 +142,11 @@ def _sync_with_cfg(monkeypatch, session, cfg):
     server._sync_agent_compression_with_config("sid-unset", session)
 
 
-def test_removing_tail_mode_restores_lean_default(monkeypatch):
-    session, compressor = _neutral_session(tail_mode="legacy")
-    assert compressor.tail_mode == "legacy"
-    _sync_with_cfg(monkeypatch, session, {"compression": {}})
+def test_removing_tail_mode_restores_legacy_default(monkeypatch):
+    session, compressor = _neutral_session(tail_mode="lean")
     assert compressor.tail_mode == "lean"
+    _sync_with_cfg(monkeypatch, session, {"compression": {}})
+    assert compressor.tail_mode == "legacy"
 
 
 def test_removing_target_ratio_restores_default(monkeypatch):
