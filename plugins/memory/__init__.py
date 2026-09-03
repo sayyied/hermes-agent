@@ -37,6 +37,7 @@ import importlib.metadata
 import importlib.util
 import logging
 import sys
+import threading
 from pathlib import Path
 from typing import List, Optional, Tuple, TYPE_CHECKING
 from hermes_cli.config import cfg_get
@@ -53,6 +54,14 @@ _REGISTERED_MEMORY_PROVIDER_SKILLS: dict[str, Path] = {}
 # Synthetic parent package for user-installed providers, so they don't
 # collide with bundled providers in sys.modules.
 _USER_NAMESPACE = "_hermes_user_memory"
+
+# Provider discovery can run concurrently when a gateway constructs more than
+# one agent during startup (for example a resumed turn plus a cron tick).  The
+# directory loader publishes a module in ``sys.modules`` before exec_module()
+# finishes so relative imports work.  Without serialization, another thread
+# can observe that half-initialized module, find no MemoryProvider subclass yet,
+# and incorrectly report the configured provider as unavailable.
+_PROVIDER_LOAD_LOCK = threading.RLock()
 
 
 def _register_synthetic_package(name: str, search_locations: List[str]) -> None:
@@ -417,6 +426,19 @@ def _load_provider_from_entry_point(
 
 
 def _load_provider_from_dir(
+    provider_dir: Path,
+    *,
+    register_skills: bool = True,
+) -> Optional["MemoryProvider"]:
+    """Load a directory provider without exposing partial modules to peers."""
+    with _PROVIDER_LOAD_LOCK:
+        return _load_provider_from_dir_unlocked(
+            provider_dir,
+            register_skills=register_skills,
+        )
+
+
+def _load_provider_from_dir_unlocked(
     provider_dir: Path,
     *,
     register_skills: bool = True,

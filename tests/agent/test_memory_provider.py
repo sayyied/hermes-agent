@@ -378,6 +378,56 @@ class TestUserInstalledProviderDiscovery:
         assert p.name == "myexternal"
         assert p.is_available()
 
+    def test_concurrent_user_plugin_load_never_observes_partial_module(
+        self, tmp_path, monkeypatch
+    ):
+        """Concurrent gateway agent startup must not lose the provider."""
+        import sys
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        from plugins.memory import load_memory_provider
+
+        name = "slowexternal"
+        plugin_dir = tmp_path / "plugins" / name
+        plugin_dir.mkdir(parents=True)
+        (plugin_dir / "__init__.py").write_text(
+            "import time\n"
+            "from agent.memory_provider import MemoryProvider\n"
+            "time.sleep(0.05)\n"
+            "class SlowProvider(MemoryProvider):\n"
+            "    @property\n"
+            f"    def name(self): return {name!r}\n"
+            "    def is_available(self): return True\n"
+            "    def initialize(self, **kw): pass\n"
+            "    def sync_turn(self, *a, **kw): pass\n"
+            "    def get_tool_schemas(self): return []\n"
+            "    def handle_tool_call(self, *a, **kw): return '{}'\n",
+            encoding="utf-8",
+        )
+        (plugin_dir / "plugin.yaml").write_text(
+            f"name: {name}\ndescription: Slow test provider\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(
+            "plugins.memory._get_user_plugins_dir",
+            lambda: tmp_path / "plugins",
+        )
+        sys.modules.pop(f"_hermes_user_memory.{name}", None)
+        barrier = threading.Barrier(8)
+
+        def load_once():
+            barrier.wait()
+            return load_memory_provider(name, register_skills=False)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            providers = list(pool.map(lambda _: load_once(), range(8)))
+
+        assert all(provider is not None for provider in providers)
+        assert {
+            provider.name for provider in providers if provider is not None
+        } == {name}
+
     def test_bundled_takes_precedence(self, tmp_path, monkeypatch):
         """Bundled provider wins when user plugin has the same name."""
         from plugins.memory import load_memory_provider, discover_memory_providers
