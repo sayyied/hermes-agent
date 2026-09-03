@@ -513,6 +513,115 @@ def _cmd_backup(args) -> int:
     return 0
 
 
+
+def _cmd_ledger(args) -> int:
+    """List per-mutation audit ledger entries (newest first)."""
+    from tools import skill_ledger
+
+    rows = skill_ledger.list_entries(
+        skill=getattr(args, "skill", None),
+        limit=getattr(args, "limit", None) or 20,
+    )
+    if not rows:
+        print("curator: ledger is empty (or skills.ledger is disabled).")
+        return 0
+    print(f"{'id':<14} {'when':<12} {'actor':<8} {'action':<12} skill")
+    for r in rows:
+        evidence = r.get("evidence") or {}
+        extra = ""
+        if evidence.get("absorbed_into"):
+            extra = f"  → absorbed into '{evidence['absorbed_into']}'"
+        elif evidence.get("rollback_target"):
+            extra = f"  → rollback of {evidence['rollback_target']}"
+        print(
+            f"{r.get('id', '?'):<14} {_fmt_ts(r.get('ts')):<12} "
+            f"{r.get('actor', '?'):<8} {r.get('action', '?'):<12} "
+            f"{r.get('skill', '?')}{extra}"
+        )
+    print(
+        "\nRoll back a single mutation with `hermes curator rollback <id>`; "
+        "whole-tree snapshots remain available via `hermes curator rollback --list`."
+    )
+    return 0
+
+
+def _cmd_purge(args) -> int:
+    """Delete archived skills older than curator.archive_ttl_days.
+
+    Explicit command only — never runs automatically. Respects the ledger:
+    each purged skill is captured (before-blobs) and recorded as a 'purge'
+    entry, so even a purge is auditable and blob-recoverable.
+    """
+    from hermes_cli.config import cfg_get, load_config
+    from tools import skill_ledger
+    from tools.skill_usage import _archive_dir
+
+    ttl_days = getattr(args, "days", None)
+    if ttl_days is None:
+        ttl_days = int(cfg_get(load_config(), "curator", "archive_ttl_days", default=0) or 0)
+    if ttl_days <= 0:
+        print(
+            "curator: purge disabled (curator.archive_ttl_days is 0). Set the "
+            "config key or pass --days N to purge archives older than N days."
+        )
+        return 1
+
+    archive_root = _archive_dir()
+    if not archive_root.exists():
+        print("curator: no archive directory — nothing to purge.")
+        return 0
+
+    import shutil
+    import time
+
+    cutoff = time.time() - ttl_days * 86400
+    candidates = [
+        p for p in archive_root.iterdir()
+        if p.is_dir() and p.stat().st_mtime < cutoff
+    ]
+    if not candidates:
+        print(f"curator: no archived skills older than {ttl_days}d.")
+        return 0
+
+    print(f"Archived skills older than {ttl_days}d:")
+    for p in sorted(candidates):
+        print(f"  {p.name}")
+    if getattr(args, "dry_run", False):
+        print("(dry run — nothing deleted)")
+        return 0
+    if not getattr(args, "yes", False):
+        try:
+            ans = input(f"Permanently delete {len(candidates)} archived skill(s)? [y/N] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print("\ncancelled")
+            return 1
+        if ans not in {"y", "yes"}:
+            print("cancelled")
+            return 1
+
+    purged = 0
+    for p in sorted(candidates):
+        before = skill_ledger.capture_before(
+            p, complete_package=True, skill=p.name
+        )
+        try:
+            shutil.rmtree(p)
+        except OSError as e:
+            print(f"curator: failed to purge {p.name}: {e}")
+            continue
+        skill_ledger.append_entry(
+            "purge",
+            p.name,
+            before=before or [],
+            after=[],
+            actor="user",
+            evidence={"ttl_days": ttl_days},
+        )
+        purged += 1
+    print(f"curator: purged {purged} archived skill(s). Ledger entries recorded.")
+    return 0
+
+
 def _cmd_rollback(args) -> int:
     """Restore the skills tree from a snapshot. Defaults to newest.
 

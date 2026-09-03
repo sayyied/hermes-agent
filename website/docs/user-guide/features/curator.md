@@ -161,6 +161,7 @@ Lifecycle and policy state is stored in `~/.hermes/skills/.usage.json`. Candidat
 
 ## Disabling Curator
 
+
 Curator is disabled by default. Keep `curator.enabled: false` to suppress scheduled plan generation. Audit and plan commands remain available for read-only inspection. Use `HERMES_CURATOR_ENABLED=0` as an environment-level emergency stop for apply.
 
 ## See also
