@@ -22,7 +22,6 @@ def _make_store(db):
     store._transcript_retry_lock = threading.Lock()
     store._dirty_transcripts = {}
     store._transcript_append_failures = {}
-    store._fts_rebuild_attempted = True
     return store
 
 

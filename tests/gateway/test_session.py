@@ -1386,7 +1386,6 @@ class TestGatewaySessionDbRecovery:
         store._transcript_retry_lock = threading.Lock()
         store._dirty_transcripts = {}
         store._transcript_append_failures = {}
-        store._fts_rebuild_attempted = False
 
         store.append_to_transcript(
             "parent", {"role": "assistant", "content": "routed to child"}
@@ -1425,7 +1424,6 @@ class TestGatewaySessionDbRecovery:
         store._transcript_retry_lock = threading.Lock()
         store._dirty_transcripts = {}
         store._transcript_append_failures = {}
-        store._fts_rebuild_attempted = False
 
         store.append_to_transcript(
             "root", {"role": "assistant", "content": "routed to tip"}
@@ -1461,7 +1459,6 @@ class TestGatewaySessionDbRecovery:
         store._transcript_retry_lock = threading.Lock()
         store._dirty_transcripts = {}
         store._transcript_append_failures = {}
-        store._fts_rebuild_attempted = False
 
         store.append_to_transcript(
             "root", {"role": "assistant", "content": "must not land"}
@@ -1498,7 +1495,6 @@ class TestGatewaySessionDbRecovery:
             ]
         }
         store._transcript_append_failures = {"parent": 2}
-        store._fts_rebuild_attempted = True
         child_attempts = []
         failed_old_2 = False
 
@@ -1541,35 +1537,35 @@ class TestGatewaySessionDbRecovery:
         assert "child" not in store._dirty_transcripts
 
 
-    def test_fts_corruption_error_requires_fts_provenance(self):
-        """_is_fts_corruption_error must not treat a generic malformed-image
-        error as FTS-scoped (#97940): bare SQLITE_CORRUPT can mean canonical
-        B-tree damage. It must also not match unrelated error strings
-        containing 'fts' as a substring (e.g. 'shifts', 'gifts')."""
-        import sqlite3
+    def test_escaped_fts_error_is_queued_without_live_rebuild(self):
+        """An escaped FTS failure must use the bounded pending queue.
 
-        # Generic structural corruption: no FTS provenance -> fail closed.
-        assert not SessionStore._is_fts_corruption_error(
-            RuntimeError("database disk image is malformed")
-        )
-        assert not SessionStore._is_fts_corruption_error(
-            sqlite3.DatabaseError("database disk image is malformed")
-        )
-        # FTS-scoped errors remain eligible for the one-shot rebuild.
-        assert SessionStore._is_fts_corruption_error(
-            RuntimeError("no such table: messages_fts")
-        )
-        assert SessionStore._is_fts_corruption_error(
-            sqlite3.DatabaseError(
-                'fts5: corrupt structure record for table "messages_fts"'
-            )
-        )
-        assert not SessionStore._is_fts_corruption_error(
-            RuntimeError("shifts were applied")
-        )
-        assert not SessionStore._is_fts_corruption_error(
-            RuntimeError("gifts received")
-        )
+        SessionDB owns derived-index isolation and guarded recovery. The
+        gateway must not start a potentially long FTS rebuild while handling
+        a live transcript append.
+        """
+        import threading
+
+        class FakeDb:
+            def append_message(self, **kwargs):
+                raise RuntimeError(
+                    'fts5: corrupt structure record for table "messages_fts"'
+                )
+
+            def rebuild_fts(self):
+                raise AssertionError("gateway must not rebuild FTS")
+
+        store = object.__new__(SessionStore)
+        store._db = FakeDb()
+        store._transcript_retry_lock = threading.Lock()
+        store._dirty_transcripts = {}
+        store._transcript_append_failures = {}
+
+        message = {"role": "user", "content": "preserve me"}
+        store.append_to_transcript("s1", message)
+
+        assert store._dirty_transcripts == {"s1": [message]}
+        assert store._transcript_append_failures == {"s1": 1}
 
     def test_pending_queue_caps_at_max(self):
         """Pending queue should drop oldest messages when exceeding the cap
@@ -1592,7 +1588,6 @@ class TestGatewaySessionDbRecovery:
         store._transcript_retry_lock = threading.Lock()
         store._dirty_transcripts = {}
         store._transcript_append_failures = {}
-        store._fts_rebuild_attempted = True
 
         # Fill beyond the cap
         for i in range(store._MAX_PENDING_PER_SESSION + 10):

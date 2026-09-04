@@ -1298,7 +1298,6 @@ class SessionStore:
         self._transcript_reroutes: Dict[str, str] = {}
         self._dirty_transcripts: Dict[str, List[Dict[str, Any]]] = {}
         self._transcript_append_failures: Dict[str, int] = {}
-        self._fts_rebuild_attempted = False
         self._has_active_processes_fn = has_active_processes_fn
         # Whether to keep writing the legacy sessions.json mirror alongside
         # the primary gateway_routing table in state.db. Default True for
@@ -3840,19 +3839,6 @@ class SessionStore:
                             session_id,
                         )
                         return
-                if self._is_fts_corruption_error(exc) and self._rebuild_fts_once():
-                    try:
-                        self._append_transcript_message(session_id, msg)
-                    except Exception as retry_exc:
-                        exc = retry_exc
-                    else:
-                        with self._transcript_retry_lock:
-                            if pending and pending[0] is msg:
-                                pending.pop(0)
-                            if not pending:
-                                self._dirty_transcripts.pop(queue_session_id, None)
-                                self._transcript_append_failures.pop(session_id, None)
-                        continue
                 with self._transcript_retry_lock:
                     failures = self._transcript_append_failures.get(session_id, 0) + 1
                     self._transcript_append_failures[session_id] = failures
@@ -3939,68 +3925,6 @@ class SessionStore:
     # oldest. Prevents unbounded growth when the DB is persistently broken.
     _MAX_PENDING_PER_SESSION = 200
 
-    @staticmethod
-    def _is_fts_corruption_error(exc: Exception) -> bool:
-        """True only when the failure is provably scoped to the FTS index.
-
-        A generic ``database disk image is malformed`` (bare SQLITE_CORRUPT)
-        can mean structural damage to canonical B-trees, not just the FTS
-        shadow tables — treating it as FTS-only here made the store rebuild
-        the index and retry transcript writes against a structurally corrupt
-        database (#97940). Only errors that name ``messages_fts`` or carry
-        FTS provenance per ``SessionDB._is_fts_write_corruption_error``
-        (``SQLITE_CORRUPT_VTAB`` result code, or explicit ``fts5:`` corrupt
-        structure text) may authorize the one-shot rebuild-and-retry.
-        Everything else falls through to the bounded retry/backoff path.
-        """
-        text = str(exc).lower()
-        if "messages_fts" in text:
-            return True
-        import sqlite3
-
-        from hermes_state import SessionDB
-
-        if isinstance(exc, sqlite3.DatabaseError):
-            return SessionDB._is_fts_write_corruption_error(exc)
-        return False
-
-    def _rebuild_fts_once(self) -> bool:
-        """Attempt FTS5 ``rebuild`` command once per store lifetime.
-
-        Delegates to ``SessionDB.rebuild_fts()`` which handles locking and
-        table-existence checks internally. Returns ``True`` when at least
-        one index was rebuilt.
-        """
-        if self._fts_rebuild_attempted:
-            return False
-        self._fts_rebuild_attempted = True
-        db = self._db
-        if db is None or not hasattr(db, "rebuild_fts"):
-            return False
-        # Guard against the same WAL split-brain risk as the automatic
-        # rebuild paths: skip when a foreign process holds state.db or
-        # its WAL sidecars open.
-        if hasattr(db, "_foreign_state_db_holders"):
-            foreign_holders = db._foreign_state_db_holders()
-            if foreign_holders:
-                logger.warning(
-                    "Skipping Session DB FTS rebuild while foreign processes "
-                    "hold the database or WAL sidecars (%s); canonical "
-                    "transcript writes remain available.",
-                    foreign_holders,
-                )
-                return False
-        try:
-            rebuilt = db.rebuild_fts()
-        except Exception as exc:
-            logger.warning("Session DB FTS rebuild failed: %s", exc)
-            return False
-        if rebuilt:
-            logger.warning(
-                "Rebuilt %d Session DB FTS index(es) after append corruption",
-                rebuilt,
-            )
-        return rebuilt > 0
 
     def _clear_dirty_transcript(self, session_id: str) -> None:
         """Drop queued pending messages for a session.
